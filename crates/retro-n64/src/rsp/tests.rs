@@ -201,7 +201,7 @@ fn reaches_sp_and_dp_registers_through_cop0() {
         mtc0(1, 7),
         mfc0(2, 7),
         mfc0(3, 4),
-        i(0x0D, 0, 4, 0x55),
+        i(0x0D, 0, 4, 0x58),
         mtc0(4, 9),
         mfc0(5, 9),
     ];
@@ -211,8 +211,8 @@ fn reaches_sp_and_dp_registers_through_cop0() {
 
     assert_eq!(rsp.gpr(2), 1);
     assert_eq!(rsp.gpr(3), 0);
-    assert_eq!(bus.register(Interface::Dp, 1), 0x55);
-    assert_eq!(rsp.gpr(5), 0x55);
+    assert_eq!(bus.register(Interface::Dp, 1), 0x58);
+    assert_eq!(rsp.gpr(5), 0x58);
 }
 
 #[test]

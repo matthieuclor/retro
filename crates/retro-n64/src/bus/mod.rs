@@ -1,4 +1,5 @@
 mod boot;
+mod dp;
 mod map;
 mod mi;
 mod pi;
@@ -7,13 +8,14 @@ mod vi;
 
 pub use map::Interface;
 
+use dp::Dp;
 use map::{Target, decode};
 use mi::Mi;
 use pi::Pi;
 use sp::Sp;
 use vi::Vi;
 
-use crate::Rom;
+use crate::{Rdp, Rom};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
 const PIF_RAM_SIZE: usize = 0x40;
@@ -35,7 +37,6 @@ impl RamSize {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Registers {
-    dp: [u32; 8],
     ai: [u32; 8],
     ri: [u32; 8],
     si: [u32; 16],
@@ -53,6 +54,8 @@ pub struct Bus {
     vi: Vi,
     pi: Pi,
     sp: Sp,
+    dp: Dp,
+    rdp: Rdp,
 }
 
 impl Bus {
@@ -68,6 +71,8 @@ impl Bus {
             vi: Vi::default(),
             pi: Pi::default(),
             sp: Sp::default(),
+            dp: Dp::default(),
+            rdp: Rdp::default(),
         }
     }
 
@@ -109,7 +114,7 @@ impl Bus {
             Interface::Vi => self.vi.read(index),
             Interface::Pi => self.read_pi(index),
             Interface::Sp => self.read_sp(index),
-            Interface::Dp => self.registers.dp[index],
+            Interface::Dp => self.read_dp(index),
             Interface::Ai => self.registers.ai[index],
             Interface::Ri => self.registers.ri[index],
             Interface::Si => self.registers.si[index],
@@ -136,7 +141,7 @@ impl Bus {
             }
             Interface::Pi => self.write_pi(index, value),
             Interface::Sp => self.write_sp(index, value),
-            Interface::Dp => self.registers.dp[index] = value,
+            Interface::Dp => self.write_dp(index, value),
             Interface::Ai => self.registers.ai[index] = value,
             Interface::Ri => self.registers.ri[index] = value,
             Interface::Si => self.registers.si[index] = value,
@@ -289,7 +294,7 @@ pub(crate) mod tests {
         .into_iter()
         .enumerate()
         {
-            bus.write_u32(address, (index as u32 + 1) * 2);
+            bus.write_u32(address, (index as u32 + 1) * 8);
         }
 
         assert_eq!(
@@ -303,7 +308,7 @@ pub(crate) mod tests {
                 Interface::Si,
             ]
             .map(|interface| bus.register(interface, 0)),
-            [2, 4, 6, 8, 10, 12, 14]
+            [8, 16, 24, 32, 40, 48, 56]
         );
     }
 
