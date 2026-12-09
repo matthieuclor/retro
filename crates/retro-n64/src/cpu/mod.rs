@@ -6,7 +6,9 @@ mod instruction;
 pub use exception::Exception;
 pub use instruction::Instruction;
 
-use cop0::{BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, Cop0, EPC, STATUS, STATUS_BEV, STATUS_EXL};
+use cop0::{
+    BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, Cop0, EPC, STATUS, STATUS_BEV, STATUS_EXL,
+};
 
 use crate::{Bus, physical_address};
 
@@ -68,6 +70,16 @@ impl Cpu {
 
     pub fn gpr(&self, index: usize) -> u64 {
         self.gpr[index]
+    }
+
+    pub fn set_rcp_interrupt(&mut self, pending: bool) {
+        let cause = self.cop0.read(CAUSE);
+        let cause = if pending {
+            cause | CAUSE_RCP
+        } else {
+            cause & !CAUSE_RCP
+        };
+        self.cop0.set(CAUSE, cause);
     }
 
     pub fn step(&mut self, bus: &mut Bus) -> Result<(), Unimplemented> {

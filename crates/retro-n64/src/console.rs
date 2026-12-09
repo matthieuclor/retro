@@ -1,0 +1,103 @@
+use crate::{Bus, Cpu, RamSize, Rom, Unimplemented};
+
+const CYCLES_PER_INSTRUCTION: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Console {
+    cpu: Cpu,
+    bus: Bus,
+}
+
+impl Console {
+    pub fn new(rom: &Rom, ram: RamSize) -> Self {
+        let mut bus = Bus::new(rom, ram);
+        let entry = bus.boot(&rom.header);
+        Self {
+            cpu: Cpu::boot(entry),
+            bus,
+        }
+    }
+
+    pub fn cpu(&self) -> &Cpu {
+        &self.cpu
+    }
+
+    pub fn bus(&self) -> &Bus {
+        &self.bus
+    }
+
+    pub fn step(&mut self) -> Result<(), Unimplemented> {
+        self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
+        let result = self.cpu.step(&mut self.bus);
+        self.bus.tick(CYCLES_PER_INSTRUCTION);
+        result
+    }
+
+    pub fn run(&mut self, instructions: u64) -> Result<(), Unimplemented> {
+        for _ in 0..instructions {
+            self.step()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Interface, Rom, bus::tests::test_rom};
+
+    const LOOP: u32 = 0x1000_FFFF;
+    const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
+
+    fn console(program: &[u32]) -> Console {
+        let mut bytes = test_rom().data().to_vec();
+        for (index, word) in program.iter().enumerate() {
+            let offset = 0x1000 + index * 4;
+            bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base)
+    }
+
+    #[test]
+    fn boots_the_cartridge_at_its_entry_point() {
+        let console = console(&[LOOP, 0]);
+
+        assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
+        assert_eq!(console.bus().read_u32(0x400), LOOP);
+    }
+
+    #[test]
+    fn moves_the_video_beam_while_running() {
+        let mut console = console(&[LOOP, 0]);
+
+        console.run(5958 * 3).unwrap();
+
+        assert_eq!(console.bus().register(Interface::Vi, 4), 6);
+    }
+
+    #[test]
+    fn delivers_the_unmasked_vi_interrupt_to_the_cpu() {
+        let mut console = console(&[0x3408_0401, 0x4088_6000, LOOP, 0]);
+        console.bus.write_u32(0x0440_000C, 2);
+        console.bus.write_u32(0x0440_0000, 2);
+
+        console.run(5958).unwrap();
+
+        assert_eq!(console.bus().register(Interface::Mi, 2), 1 << 3);
+        assert_ne!(console.cpu().pc(), VECTOR);
+
+        console.bus.write_u32(0x0430_000C, 1 << 7);
+        console.run(1).unwrap();
+
+        assert_eq!(console.cpu().pc(), VECTOR);
+    }
+
+    #[test]
+    fn stops_on_an_unimplemented_instruction() {
+        let mut console = console(&[0x4400_0000]);
+
+        let stop = console.run(10).unwrap_err();
+
+        assert_eq!(stop.pc, 0xFFFF_FFFF_8000_0400);
+    }
+}

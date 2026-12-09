@@ -1,7 +1,7 @@
 use super::{
     cop0::{
-        BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_TIMER, COMPARE, CONFIG, EPC, ERROR_EPC, LLADDR,
-        PRID, STATUS, STATUS_BEV, STATUS_ERL, STATUS_EXL, STATUS_IE,
+        BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, CAUSE_TIMER, COMPARE, CONFIG, EPC,
+        ERROR_EPC, LLADDR, PRID, STATUS, STATUS_BEV, STATUS_ERL, STATUS_EXL, STATUS_IE,
     },
     *,
 };
@@ -81,8 +81,8 @@ fn boots_at_the_entry_with_the_documented_stack() {
 
     assert_eq!(cpu.pc(), 0xFFFF_FFFF_8000_1000);
     assert_eq!(cpu.gpr(29), 0xFFFF_FFFF_A400_1FF0);
-    assert_eq!(cpu.cop0.read(STATUS), 0x3400_0000);
-    assert_eq!(cpu.cop0.read(CONFIG), 0x0006_E463);
+    assert_eq!(cpu.cop0.read(STATUS), 0x2410_00E0);
+    assert_eq!(cpu.cop0.read(CONFIG), 0x7006_E463);
 }
 
 #[test]
@@ -574,4 +574,22 @@ fn reports_coprocessor_unusable_codes() {
 
     assert_eq!((cpu.cop0.read(CAUSE) >> 28) & 3, 1);
     assert_eq!((cpu.cop0.read(CAUSE) >> 2) & 0x1F, 11);
+}
+
+#[test]
+fn takes_the_rcp_interrupt_while_it_is_raised() {
+    let mut machine = Machine::new(&[NOP, NOP]);
+    machine.cpu.cop0.set(STATUS, STATUS_IE | CAUSE_RCP);
+
+    machine.cpu.set_rcp_interrupt(true);
+    assert_ne!(machine.cpu.cop0.read(CAUSE) & CAUSE_RCP, 0);
+    machine.cpu.set_rcp_interrupt(false);
+    let machine = machine.run(1);
+    assert_eq!(machine.cpu.pc(), 0xFFFF_FFFF_8000_1004);
+
+    let mut machine = machine;
+    machine.cpu.set_rcp_interrupt(true);
+    let machine = machine.run(1);
+    assert_eq!(machine.cause_code(), 0);
+    assert_eq!(machine.cpu.pc(), VECTOR);
 }

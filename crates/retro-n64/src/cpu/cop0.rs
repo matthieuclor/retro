@@ -14,6 +14,7 @@ pub const STATUS_EXL: u64 = 1 << 1;
 pub const STATUS_ERL: u64 = 1 << 2;
 pub const STATUS_BEV: u64 = 1 << 22;
 
+pub const CAUSE_RCP: u64 = 1 << 10;
 pub const CAUSE_TIMER: u64 = 1 << 15;
 pub const CAUSE_BRANCH_DELAY: u64 = 1 << 31;
 const CAUSE_SOFTWARE: u64 = 0x300;
@@ -22,8 +23,10 @@ const CAUSE_EXCEPTION: u64 = 0x7C;
 const CAUSE_COPROCESSOR: u64 = 0x3000_0000;
 const WORD: u64 = 0xFFFF_FFFF;
 const VR4300_PRID: u64 = 0x0B22;
-const BOOT_STATUS: u64 = 0x3400_0000;
-const BOOT_CONFIG: u64 = 0x0006_E463;
+const BOOT_STATUS: u64 = 0x2410_00E0;
+const BOOT_CONFIG: u64 = 0x7006_E463;
+const BOOT_CAUSE: u64 = 0x3000_0000;
+const BOOT_EXCEPTION_PC: u64 = u64::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cop0 {
@@ -36,6 +39,9 @@ impl Cop0 {
         let mut registers = [0; 32];
         registers[STATUS] = BOOT_STATUS;
         registers[CONFIG] = BOOT_CONFIG;
+        registers[CAUSE] = BOOT_CAUSE;
+        registers[EPC] = BOOT_EXCEPTION_PC;
+        registers[ERROR_EPC] = BOOT_EXCEPTION_PC;
         registers[PRID] = VR4300_PRID;
         Self {
             registers,
@@ -96,11 +102,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boots_with_the_documented_status_and_config() {
+    fn boots_with_the_registers_left_by_the_boot_code() {
         let cop0 = Cop0::boot();
 
-        assert_eq!(cop0.read(STATUS), 0x3400_0000);
-        assert_eq!(cop0.read(CONFIG), 0x0006_E463);
+        assert_eq!(cop0.read(STATUS), 0x2410_00E0);
+        assert_eq!(cop0.read(CONFIG), 0x7006_E463);
+        assert_eq!(cop0.read(CAUSE), 0x3000_0000);
+        assert_eq!(cop0.read(EPC), u64::MAX);
+        assert_eq!(cop0.read(ERROR_EPC), u64::MAX);
         assert_eq!(cop0.read(PRID), 0x0B22);
     }
 
@@ -114,7 +123,7 @@ mod tests {
         cop0.write(EPC, 0xFFFF_FFFF_8000_0000);
 
         assert_eq!(cop0.read(PRID), 0x0B22);
-        assert_eq!(cop0.read(CAUSE), 0x300);
+        assert_eq!(cop0.read(CAUSE), 0x3000_0300);
         assert_eq!(cop0.read(COUNT), 0x2345_6789);
         assert_eq!(cop0.read(EPC), 0xFFFF_FFFF_8000_0000);
     }

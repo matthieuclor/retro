@@ -1,9 +1,15 @@
 mod boot;
 mod map;
+mod mi;
+mod pi;
+mod vi;
 
 pub use map::Interface;
 
 use map::{Target, decode};
+use mi::Mi;
+use pi::Pi;
+use vi::Vi;
 
 use crate::Rom;
 
@@ -29,40 +35,9 @@ impl RamSize {
 struct Registers {
     sp: [u32; 16],
     dp: [u32; 8],
-    mi: [u32; 4],
-    vi: [u32; 16],
     ai: [u32; 8],
-    pi: [u32; 16],
     ri: [u32; 8],
     si: [u32; 16],
-}
-
-impl Registers {
-    fn of(&self, interface: Interface) -> &[u32] {
-        match interface {
-            Interface::Sp => &self.sp,
-            Interface::Dp => &self.dp,
-            Interface::Mi => &self.mi,
-            Interface::Vi => &self.vi,
-            Interface::Ai => &self.ai,
-            Interface::Pi => &self.pi,
-            Interface::Ri => &self.ri,
-            Interface::Si => &self.si,
-        }
-    }
-
-    fn of_mut(&mut self, interface: Interface) -> &mut [u32] {
-        match interface {
-            Interface::Sp => &mut self.sp,
-            Interface::Dp => &mut self.dp,
-            Interface::Mi => &mut self.mi,
-            Interface::Vi => &mut self.vi,
-            Interface::Ai => &mut self.ai,
-            Interface::Pi => &mut self.pi,
-            Interface::Ri => &mut self.ri,
-            Interface::Si => &mut self.si,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +48,9 @@ pub struct Bus {
     pif_ram: [u8; PIF_RAM_SIZE],
     cartridge: Vec<u8>,
     registers: Registers,
+    mi: Mi,
+    vi: Vi,
+    pi: Pi,
 }
 
 impl Bus {
@@ -84,6 +62,9 @@ impl Bus {
             pif_ram: [0; PIF_RAM_SIZE],
             cartridge: rom.data().to_vec(),
             registers: Registers::default(),
+            mi: Mi::default(),
+            vi: Vi::default(),
+            pi: Pi::default(),
         }
     }
 
@@ -120,7 +101,43 @@ impl Bus {
     }
 
     pub fn register(&self, interface: Interface, index: usize) -> u32 {
-        self.registers.of(interface)[index]
+        match interface {
+            Interface::Mi => self.mi.read(index),
+            Interface::Vi => self.vi.read(index),
+            Interface::Pi => self.read_pi(index),
+            Interface::Sp => self.registers.sp[index],
+            Interface::Dp => self.registers.dp[index],
+            Interface::Ai => self.registers.ai[index],
+            Interface::Ri => self.registers.ri[index],
+            Interface::Si => self.registers.si[index],
+        }
+    }
+
+    pub fn tick(&mut self, cycles: u64) {
+        if self.vi.tick(cycles) {
+            self.mi.raise(mi::VI);
+        }
+    }
+
+    pub fn interrupt_pending(&self) -> bool {
+        self.mi.pending()
+    }
+
+    fn write_register(&mut self, interface: Interface, index: usize, value: u32) {
+        match interface {
+            Interface::Mi => self.mi.write(index, value),
+            Interface::Vi => {
+                if self.vi.write(index, value) {
+                    self.mi.clear(mi::VI);
+                }
+            }
+            Interface::Pi => self.write_pi(index, value),
+            Interface::Sp => self.registers.sp[index] = value,
+            Interface::Dp => self.registers.dp[index] = value,
+            Interface::Ai => self.registers.ai[index] = value,
+            Interface::Ri => self.registers.ri[index] = value,
+            Interface::Si => self.registers.si[index] = value,
+        }
     }
 
     fn read<const N: usize>(&self, address: u32) -> [u8; N] {
@@ -131,7 +148,7 @@ impl Bus {
             Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
             Target::PifRam(offset) => copy(&self.pif_ram, offset),
             Target::Register(interface, index) if N <= 4 => {
-                let word = self.registers.of(interface)[index].to_be_bytes();
+                let word = self.register(interface, index).to_be_bytes();
                 copy(&word, address as usize % 4)
             }
             Target::Register(..) | Target::RdramRegisters | Target::Unmapped => [0; N],
@@ -147,7 +164,7 @@ impl Bus {
             Target::Register(interface, index) => {
                 let mut word = [0; 4];
                 paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
-                self.registers.of_mut(interface)[index] = u32::from_be_bytes(word);
+                self.write_register(interface, index, u32::from_be_bytes(word));
             }
             Target::CartridgeRom(_) | Target::RdramRegisters | Target::Unmapped => {}
         }
@@ -239,18 +256,18 @@ pub(crate) mod tests {
     fn accesses_registers_as_whole_words() {
         let mut bus = bus();
 
-        bus.write_u32(0x0430_000C, 0x0000_00AA);
+        bus.write_u32(0x0480_000C, 0x0000_00AA);
         bus.write_u8(0x0440_0002, 0x12);
         bus.write_u16(0x0450_0006, 0x3456);
-        bus.write_u64(0x0460_0000, 0x1122_3344_5566_7788);
+        bus.write_u64(0x0470_0000, 0x1122_3344_5566_7788);
 
-        assert_eq!(bus.register(Interface::Mi, 3), 0x0000_00AA);
-        assert_eq!(bus.read_u32(0x0430_001C), 0x0000_00AA);
-        assert_eq!(bus.read_u8(0x0430_000F), 0xAA);
+        assert_eq!(bus.register(Interface::Si, 3), 0x0000_00AA);
+        assert_eq!(bus.read_u32(0x0480_004C), 0x0000_00AA);
+        assert_eq!(bus.read_u8(0x0480_000F), 0xAA);
         assert_eq!(bus.register(Interface::Vi, 0), 0x0000_1200);
         assert_eq!(bus.register(Interface::Ai, 1), 0x0000_3456);
-        assert_eq!(bus.register(Interface::Pi, 0), 0x1122_3344);
-        assert_eq!(bus.read_u64(0x0430_000C), 0);
+        assert_eq!(bus.register(Interface::Ri, 0), 0x1122_3344);
+        assert_eq!(bus.read_u64(0x0480_000C), 0);
     }
 
     #[test]
@@ -287,6 +304,24 @@ pub(crate) mod tests {
             .map(|interface| bus.register(interface, 0)),
             [1, 2, 3, 4, 5, 6, 7, 8]
         );
+    }
+
+    #[test]
+    fn raises_the_vi_interrupt_until_v_current_is_written() {
+        let mut bus = bus();
+        bus.write_u32(0x0440_0000, 2);
+        bus.write_u32(0x0440_000C, 2);
+        bus.write_u32(0x0430_000C, 1 << 7);
+
+        bus.tick(5958);
+
+        assert_eq!(bus.register(Interface::Mi, 2), 1 << 3);
+        assert!(bus.interrupt_pending());
+
+        bus.write_u32(0x0440_0010, 0);
+
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+        assert!(!bus.interrupt_pending());
     }
 
     #[test]
