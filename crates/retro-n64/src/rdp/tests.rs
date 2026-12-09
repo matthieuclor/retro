@@ -132,3 +132,71 @@ fn consumes_every_word_of_long_commands() {
     assert_eq!(rdram, [0; 8]);
     assert!(syncs.iter().all(|sync| !sync));
 }
+
+fn triangle(left_major: bool, lines: [u64; 3], edges: [(f64, f64); 3]) -> Vec<u64> {
+    let [low, middle, high] = lines;
+    let fixed = |value: f64| (value * 65536.0) as i32 as u32 as u64;
+    let mut words =
+        vec![(0x08 << 56) | u64::from(left_major) << 55 | low << 32 | middle << 16 | high];
+    words.extend(edges.map(|(x, slope)| fixed(x) << 32 | fixed(slope)));
+    words
+}
+
+fn render(commands: &[u64]) -> Vec<String> {
+    let mut rdram = vec![0; 64];
+    let setup = [cycle(FILL), color_image(1, 8, 0), fill_color(0xFFFF_FFFF)];
+    draw(&[&setup, commands].concat(), &mut rdram);
+    rdram
+        .chunks(8)
+        .map(|row| {
+            row.iter()
+                .map(|byte| if *byte == 0 { '.' } else { '#' })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn walks_a_left_major_triangle_down_to_its_tip() {
+    let commands = [
+        &[scissor(0, 0, 8, 8)][..],
+        &triangle(true, [20, 0, 1], [(5.0, -1.0), (1.0, 0.0), (0.0, 0.0)]),
+    ]
+    .concat();
+
+    assert_eq!(
+        render(&commands),
+        [
+            ".####...", ".###....", ".##.....", ".#......", "........", "........", "........",
+            "........"
+        ]
+    );
+}
+
+#[test]
+fn switches_to_the_low_edge_at_the_middle_line_and_clips() {
+    let commands = [
+        &[scissor(0, 1, 5, 8)][..],
+        &triangle(false, [16, 8, 0], [(4.0, 0.0), (6.0, 0.0), (2.0, 0.0)]),
+    ]
+    .concat();
+
+    assert_eq!(
+        render(&commands),
+        [
+            "........", "..###...", "....#...", "....#...", "........", "........", "........",
+            "........"
+        ]
+    );
+}
+
+#[test]
+fn draws_triangles_only_in_fill_mode_for_now() {
+    let commands = [
+        &[scissor(0, 0, 8, 8), cycle(1)][..],
+        &triangle(true, [20, 0, 1], [(5.0, -1.0), (1.0, 0.0), (0.0, 0.0)]),
+    ]
+    .concat();
+
+    assert!(render(&commands).iter().all(|row| row == "........"));
+}
