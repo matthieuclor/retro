@@ -1,6 +1,7 @@
 mod cop0;
 mod exception;
 mod execute;
+mod fpu;
 mod instruction;
 
 pub use exception::Exception;
@@ -45,6 +46,7 @@ pub struct Cpu {
     delay_slot: bool,
     ll_bit: bool,
     cop0: Cop0,
+    fpu: fpu::Registers,
 }
 
 impl Cpu {
@@ -61,6 +63,7 @@ impl Cpu {
             delay_slot: false,
             ll_bit: false,
             cop0: Cop0::boot(),
+            fpu: fpu::Registers::default(),
         }
     }
 

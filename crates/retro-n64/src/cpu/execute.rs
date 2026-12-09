@@ -134,7 +134,11 @@ impl Cpu {
                 bus.write_u64(address, self.gpr[i.rt()]);
                 Ok(())
             }
-            0x11 | 0x31 | 0x35 | 0x39 | 0x3D => Err(Fault::Unimplemented),
+            0x11 => self.cop1(i),
+            0x31 => self.load_float(bus, i, 4),
+            0x35 => self.load_float(bus, i, 8),
+            0x39 => self.store_float(bus, i, 4),
+            0x3D => self.store_float(bus, i, 8),
             _ => Err(Exception::ReservedInstruction.into()),
         }
     }
@@ -319,7 +323,7 @@ impl Cpu {
         self.ll_bit = false;
     }
 
-    fn write(&mut self, register: usize, value: u64) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, register: usize, value: u64) -> Result<(), Fault> {
         self.gpr[register] = value;
         Ok(())
     }
@@ -337,7 +341,7 @@ impl Cpu {
         self.delay_slot = true;
     }
 
-    fn branch(&mut self, taken: bool, i: Instruction) -> Result<(), Fault> {
+    pub(super) fn branch(&mut self, taken: bool, i: Instruction) -> Result<(), Fault> {
         if taken {
             self.next_pc = self.pc.wrapping_add(i.signed_immediate() << 2);
         }
@@ -345,7 +349,7 @@ impl Cpu {
         Ok(())
     }
 
-    fn branch_likely(&mut self, taken: bool, i: Instruction) -> Result<(), Fault> {
+    pub(super) fn branch_likely(&mut self, taken: bool, i: Instruction) -> Result<(), Fault> {
         if taken {
             return self.branch(true, i);
         }
@@ -363,7 +367,12 @@ impl Cpu {
         }
     }
 
-    fn data_address(&self, i: Instruction, size: u64, store: bool) -> Result<u32, Fault> {
+    pub(super) fn data_address(
+        &self,
+        i: Instruction,
+        size: u64,
+        store: bool,
+    ) -> Result<u32, Fault> {
         let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
         self.physical(address, size, store)
     }

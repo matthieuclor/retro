@@ -7,9 +7,9 @@ use super::{
 };
 use crate::{RamSize, bus::tests::test_rom};
 
-const PROGRAM: u32 = 0x8000_1000;
-const DATA: u64 = 0xFFFF_FFFF_8000_2000;
-const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
+pub(super) const PROGRAM: u32 = 0x8000_1000;
+pub(super) const DATA: u64 = 0xFFFF_FFFF_8000_2000;
+pub(super) const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
 const NOP: u32 = 0;
 const ERET: u32 = 0x4200_0018;
 
@@ -17,7 +17,7 @@ fn special(funct: u32, rs: u32, rt: u32, rd: u32, sa: u32) -> u32 {
     (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct
 }
 
-fn immediate(opcode: u32, rs: u32, rt: u32, value: u16) -> u32 {
+pub(super) fn immediate(opcode: u32, rs: u32, rt: u32, value: u16) -> u32 {
     (opcode << 26) | (rs << 21) | (rt << 16) | u32::from(value)
 }
 
@@ -33,13 +33,13 @@ fn cop0(operation: u32, rt: u32, rd: u32) -> u32 {
     (0x10 << 26) | (operation << 21) | (rt << 16) | (rd << 11)
 }
 
-struct Machine {
-    cpu: Cpu,
-    bus: Bus,
+pub(super) struct Machine {
+    pub(super) cpu: Cpu,
+    pub(super) bus: Bus,
 }
 
 impl Machine {
-    fn new(program: &[u32]) -> Self {
+    pub(super) fn new(program: &[u32]) -> Self {
         let mut bus = Bus::new(&test_rom(), RamSize::Base);
         for (index, word) in program.iter().enumerate() {
             bus.write_u32(0x1000 + index as u32 * 4, *word);
@@ -50,21 +50,21 @@ impl Machine {
         }
     }
 
-    fn with(mut self, registers: &[(usize, u64)]) -> Self {
+    pub(super) fn with(mut self, registers: &[(usize, u64)]) -> Self {
         for (register, value) in registers {
             self.cpu.gpr[*register] = *value;
         }
         self
     }
 
-    fn run(mut self, steps: usize) -> Self {
+    pub(super) fn run(mut self, steps: usize) -> Self {
         for _ in 0..steps {
             self.cpu.step(&mut self.bus).unwrap();
         }
         self
     }
 
-    fn cause_code(&self) -> u64 {
+    pub(super) fn cause_code(&self) -> u64 {
         (self.cpu.cop0.read(CAUSE) >> 2) & 0x1F
     }
 }
@@ -537,7 +537,7 @@ fn returns_from_exceptions_and_errors() {
 
 #[test]
 fn stops_on_instructions_not_implemented_yet() {
-    for instruction in [0x4400_0000, cop0(0x10, 0, 0) | 0x02, 0xC400_0000] {
+    for instruction in [cop0(0x10, 0, 0) | 0x02, cop0(0x1F, 0, 0) | 0x08] {
         let mut machine = Machine::new(&[instruction]);
 
         let stop = machine.cpu.step(&mut machine.bus).unwrap_err();

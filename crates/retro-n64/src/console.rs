@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn stops_on_an_unimplemented_instruction() {
-        let mut console = console(&[0x4400_0000]);
+        let mut console = console(&[0x4200_0002]);
 
         let stop = console.run(10).unwrap_err();
 

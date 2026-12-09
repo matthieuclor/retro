@@ -13,6 +13,8 @@ pub const STATUS_IE: u64 = 1;
 pub const STATUS_EXL: u64 = 1 << 1;
 pub const STATUS_ERL: u64 = 1 << 2;
 pub const STATUS_BEV: u64 = 1 << 22;
+pub const STATUS_FULL_FLOAT: u64 = 1 << 26;
+pub const STATUS_COP1: u64 = 1 << 29;
 
 pub const CAUSE_RCP: u64 = 1 << 10;
 pub const CAUSE_TIMER: u64 = 1 << 15;

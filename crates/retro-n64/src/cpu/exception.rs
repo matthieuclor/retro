@@ -9,6 +9,7 @@ pub enum Exception {
     CoprocessorUnusable(u8),
     Overflow,
     Trap,
+    FloatingPoint,
 }
 
 impl Exception {
@@ -23,6 +24,7 @@ impl Exception {
             Self::CoprocessorUnusable(_) => 11,
             Self::Overflow => 12,
             Self::Trap => 13,
+            Self::FloatingPoint => 15,
         }
     }
 
@@ -52,6 +54,7 @@ mod tests {
             (Exception::CoprocessorUnusable(1), 11),
             (Exception::Overflow, 12),
             (Exception::Trap, 13),
+            (Exception::FloatingPoint, 15),
         ] {
             assert_eq!(exception.code(), code, "{exception:?}");
         }
