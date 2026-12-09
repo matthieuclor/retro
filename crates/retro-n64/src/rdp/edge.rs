@@ -1,0 +1,319 @@
+pub const SHADE: usize = 4;
+pub const DEPTH: usize = 4;
+const ATTRIBUTES: usize = 5;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Attribute {
+    pub value: i32,
+    pub dx: i32,
+    pub de: i32,
+    pub dy: i32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub field: bool,
+    pub keep_odd: bool,
+}
+
+impl Clip {
+    pub fn decode(word: u64) -> Self {
+        let field = |shift: u32| ((word >> shift) & 0xFFF) as i32;
+        Self {
+            left: field(44),
+            top: field(32),
+            right: field(12),
+            bottom: field(0),
+            field: word & (1 << 25) != 0,
+            keep_odd: word & (1 << 24) != 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Setup {
+    pub flip: bool,
+    pub low: i32,
+    pub middle: i32,
+    pub high: i32,
+    pub low_x: i32,
+    pub major_x: i32,
+    pub middle_x: i32,
+    pub low_slope: i32,
+    pub major_slope: i32,
+    pub middle_slope: i32,
+    pub attributes: [Attribute; ATTRIBUTES],
+}
+
+fn sign_extend(value: i32, bits: u32) -> i32 {
+    (value << (32 - bits)) >> (32 - bits)
+}
+
+fn half(word: u64, index: usize) -> i32 {
+    ((word >> (48 - 16 * index)) & 0xFFFF) as i32
+}
+
+impl Setup {
+    pub fn triangle(words: &[u64]) -> Self {
+        let header = words[0];
+        let y = |shift: u32| sign_extend((header >> shift) as i32, 14);
+        let edge = |word: u64| ((word >> 32) as i32, word as i32);
+        let (low_x, low_slope) = edge(words[1]);
+        let (major_x, major_slope) = edge(words[2]);
+        let (middle_x, middle_slope) = edge(words[3]);
+        let mut attributes = [Attribute::default(); ATTRIBUTES];
+        let command = header >> 56;
+        let mut next = 4;
+        if command & 4 != 0 {
+            let shade = &words[next..next + 8];
+            for (channel, attribute) in attributes[..SHADE].iter_mut().enumerate() {
+                let join = |integer: u64, fraction: u64| {
+                    (half(integer, channel) << 16) | half(fraction, channel)
+                };
+                *attribute = Attribute {
+                    value: join(shade[0], shade[2]),
+                    dx: join(shade[1], shade[3]),
+                    de: join(shade[4], shade[6]),
+                    dy: join(shade[5], shade[7]),
+                };
+            }
+            next += 8;
+        }
+        if command & 2 != 0 {
+            next += 8;
+        }
+        if command & 1 != 0 {
+            let (value, dx) = edge(words[next]);
+            let (de, dy) = edge(words[next + 1]);
+            attributes[DEPTH] = Attribute { value, dx, de, dy };
+        }
+        Self {
+            flip: header & (1 << 55) != 0,
+            low: y(32),
+            middle: y(16),
+            high: y(0),
+            low_x,
+            major_x,
+            middle_x,
+            low_slope,
+            major_slope,
+            middle_slope,
+            attributes,
+        }
+    }
+
+    pub fn rectangle(word: u64, inclusive: bool) -> Self {
+        let field = |shift: u32| ((word >> shift) & 0xFFF) as i32;
+        let low = if inclusive { field(32) | 3 } else { field(32) };
+        let x = |value: i32| ((value >> 2) << 16) | ((value & 3) << 14);
+        let (right, left) = (x(field(44)), x(field(12)));
+        Self {
+            flip: true,
+            low,
+            middle: low,
+            high: field(0),
+            low_x: right,
+            major_x: left,
+            middle_x: right,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span {
+    pub y: i32,
+    pub valid: bool,
+    pub left: i32,
+    pub right: i32,
+    pub unclipped: i32,
+    pub major: [i32; 4],
+    pub minor: [i32; 4],
+    pub invalid: [bool; 4],
+    pub values: [i32; ATTRIBUTES],
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Primitive {
+    pub flip: bool,
+    pub first: i32,
+    pub last: i32,
+    pub spans: Vec<Span>,
+    pub step: [i32; ATTRIBUTES],
+    pub correct_x: [i32; ATTRIBUTES],
+    pub correct_y: [i32; ATTRIBUTES],
+    pub depth_slope: i32,
+}
+
+fn clip_x(x: i32, low: i32, high: i32) -> (i32, bool, bool) {
+    let sticky = i32::from((x >> 1) & 0x1FFF != 0);
+    let coarse = ((x >> 13) & 0x1FFE) | sticky;
+    let under = x & 0x0800_0000 != 0 || (coarse < low && x & 0x0400_0000 == 0);
+    let mut clipped = if under {
+        low
+    } else {
+        ((x >> 13) & 0x3FFE) | sticky
+    };
+    let over = clipped & 0x2000 != 0 || (clipped & 0x1FFF) >= high;
+    if over {
+        clipped = high;
+    }
+    (clipped & 0x1FFF, under, over)
+}
+
+fn crossing(x: i32) -> i32 {
+    (x ^ (1 << 27)) & (0x3FFF << 14)
+}
+
+fn depth_slope(dzdx: i32, dzdy: i32) -> i32 {
+    let magnitude = |value: i32| {
+        let value = (value >> 16) & 0xFFFF;
+        if value & 0x8000 != 0 {
+            !value & 0x7FFF
+        } else {
+            value
+        }
+    };
+    match (magnitude(dzdx) + magnitude(dzdy)) & 0xFFFF {
+        sum if sum & 0xC000 != 0 => 0x8000,
+        0 => 1,
+        1 => 3,
+        sum => 2 << (31 - sum.leading_zeros()),
+    }
+}
+
+pub fn walk(setup: &Setup, clip: &Clip) -> Primitive {
+    let flip = setup.flip;
+    let major_negative = setup.major_slope < 0;
+    let attributes = setup.attributes;
+    let mut primitive = Primitive {
+        flip,
+        depth_slope: depth_slope(attributes[DEPTH].dx, attributes[DEPTH].dy),
+        ..Primitive::default()
+    };
+    let offset = major_negative == flip;
+    let mut difference = [0; ATTRIBUTES];
+    let mut step_x = [0; ATTRIBUTES];
+    for (index, attribute) in attributes.iter().enumerate() {
+        let (shift, bits) = if index == DEPTH { (10, 22) } else { (14, 13) };
+        let step = if index == DEPTH {
+            attribute.dx
+        } else {
+            attribute.dx & !0x1F
+        };
+        primitive.step[index] = step;
+        primitive.correct_x[index] = sign_extend(step >> shift, bits);
+        primitive.correct_y[index] = sign_extend(attribute.dy >> shift, bits);
+        step_x[index] = (attribute.dx >> 8) & !1;
+        if offset {
+            let (de, dy) = (attribute.de & !0x1FF, attribute.dy & !0x1FF);
+            difference[index] = de
+                .wrapping_sub(de >> 2)
+                .wrapping_sub(dy)
+                .wrapping_add(dy >> 2);
+        }
+    }
+    let (low, middle, high) = (setup.low, setup.middle, setup.high);
+    let low_inside = match (low & 0x2000 != 0, low & 0x1000 != 0) {
+        (true, _) => true,
+        (false, true) => false,
+        _ => (low & 0xFFF) < clip.bottom,
+    };
+    let low_limit = if low_inside { low } else { clip.bottom };
+    let high_inside = match (high & 0x2000 != 0, high & 0x1000 != 0) {
+        (true, _) => false,
+        (false, true) => true,
+        _ => high >= clip.top,
+    };
+    let high_limit = if high_inside { high } else { clip.top };
+    let mut far = low_limit | 3;
+    if (low >> 2) > (far >> 2) {
+        far += 4;
+    }
+    let close = high_limit & !3;
+    primitive.first = high_limit >> 2;
+    primitive.last = low_limit >> 2;
+    let (clip_low, clip_high) = (clip.left << 1, clip.right << 1);
+    let sign = |value: i32| sign_extend(value, 28);
+    let slope = |value: i32| (sign_extend(value, 30) >> 2) & !1;
+    let mut right = sign(setup.major_x) & !1;
+    let mut left = sign(setup.middle_x) & !1;
+    let right_step = slope(setup.major_slope);
+    let mut left_step = slope(setup.middle_slope);
+    let mut values = attributes.map(|attribute| attribute.value);
+    let anchor = if offset { 3 } else { 0 };
+    let mut span = Span::default();
+    let (mut all_over, mut all_under, mut all_invalid) = (true, true, true);
+    for line in (high & !3)..=far {
+        if line == middle {
+            left = sign(setup.low_x) & !1;
+            left_step = slope(setup.low_slope);
+        }
+        let sub = (line & 3) as usize;
+        if line >= close {
+            if sub == 0 {
+                span = Span {
+                    y: line >> 2,
+                    left: if flip { 0 } else { 0xFFF },
+                    right: if flip { 0xFFF } else { 0 },
+                    ..Span::default()
+                };
+                (all_over, all_under, all_invalid) = (true, true, true);
+            }
+            let (major, major_under, major_over) = clip_x(right, clip_low, clip_high);
+            let (minor, minor_under, minor_over) = clip_x(left, clip_low, clip_high);
+            all_over &= major_over && minor_over;
+            all_under &= major_under && minor_under;
+            let crossed = if flip {
+                crossing(left) < crossing(right)
+            } else {
+                crossing(right) < crossing(left)
+            };
+            let invalid = line < high_limit || line >= low_limit || crossed;
+            span.major[sub] = major;
+            span.minor[sub] = minor;
+            span.invalid[sub] = invalid;
+            all_invalid &= invalid;
+            if !invalid {
+                let (minor, major) = ((minor >> 3) & 0xFFF, (major >> 3) & 0xFFF);
+                if flip {
+                    span.left = span.left.max(minor);
+                    span.right = span.right.min(major);
+                } else {
+                    span.left = span.left.min(minor);
+                    span.right = span.right.max(major);
+                }
+            }
+            if sub == anchor {
+                span.unclipped = sign_extend(right >> 16, 12);
+                let fraction = (right >> 8) & 0xFF;
+                for index in 0..ATTRIBUTES {
+                    span.values[index] = ((values[index] & !0x1FF)
+                        .wrapping_add(difference[index])
+                        .wrapping_sub(fraction.wrapping_mul(step_x[index])))
+                        & !0x3FF;
+                }
+            }
+            if sub == 3 {
+                let kept = !clip.field || clip.keep_odd == (span.y & 1 != 0);
+                span.valid = !all_invalid && !all_over && !all_under && kept;
+                primitive.spans.push(span);
+            }
+        }
+        if sub == 3 {
+            for (value, attribute) in values.iter_mut().zip(attributes.iter()) {
+                *value = value.wrapping_add(attribute.de);
+            }
+        }
+        left = left.wrapping_add(left_step);
+        right = right.wrapping_add(right_step);
+    }
+    primitive
+}
+
+#[cfg(test)]
+mod tests;

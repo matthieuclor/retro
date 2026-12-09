@@ -95,4 +95,4 @@ cargo fmt --all
 ## References
 
 - [n64brew](https://n64brew.dev): Nintendo 64 hardware documentation
-- [n64-systemtest](https://github.com/lemmy-64/n64-systemtest) and [PeterLemon/N64](https://github.com/PeterLemon/N64): public N64 test ROMs
+- [nemu64-test](https://github.com/thelemmy/nemu64-test) and [PeterLemon/N64](https://github.com/PeterLemon/N64): public N64 test ROMs
