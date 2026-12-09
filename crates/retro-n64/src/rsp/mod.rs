@@ -1,3 +1,7 @@
+mod vector;
+
+pub use vector::Vector;
+
 use crate::{Bus, Instruction, Processor, Unimplemented};
 
 const LINK: usize = 31;
@@ -8,11 +12,19 @@ const DP_REGISTERS: u32 = 0x0410_0000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rsp {
     gpr: [u32; 32],
+    vpr: [Vector; 32],
+    vco: u16,
+    vcc: u16,
+    vce: u8,
 }
 
 impl Rsp {
     pub fn gpr(&self, index: usize) -> u32 {
         self.gpr[index]
+    }
+
+    pub fn vpr(&self, index: usize) -> Vector {
+        self.vpr[index]
     }
 
     pub fn step(&mut self, bus: &mut Bus) -> Result<(), Unimplemented> {
@@ -73,7 +85,9 @@ impl Rsp {
             0x0E => self.gpr[i.rt()] = rs ^ i.immediate() as u32,
             0x0F => self.gpr[i.rt()] = (i.immediate() as u32) << 16,
             0x10 => self.cop0(bus, i),
-            0x12 | 0x32 | 0x3A => return Err(()),
+            0x12 => self.cop2(i)?,
+            0x32 => self.load_vector(bus, i),
+            0x3A => self.store_vector(bus, i),
             0x20 => self.gpr[i.rt()] = load(bus, rs.wrapping_add(immediate), 1) as i8 as u32,
             0x21 => self.gpr[i.rt()] = load(bus, rs.wrapping_add(immediate), 2) as i16 as u32,
             0x23 | 0x27 => self.gpr[i.rt()] = load(bus, rs.wrapping_add(immediate), 4),
