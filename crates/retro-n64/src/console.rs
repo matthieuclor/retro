@@ -1,11 +1,15 @@
-use crate::{Bus, Cpu, RamSize, Rom, Unimplemented};
+use crate::{Bus, Cpu, RamSize, Rom, Rsp, Unimplemented};
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
+const RSP_STEPS: u8 = 2;
+const CPU_STEPS: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Console {
     cpu: Cpu,
+    rsp: Rsp,
     bus: Bus,
+    rsp_phase: u8,
 }
 
 impl Console {
@@ -14,12 +18,18 @@ impl Console {
         let entry = bus.boot(&rom.header);
         Self {
             cpu: Cpu::boot(entry),
+            rsp: Rsp::default(),
             bus,
+            rsp_phase: 0,
         }
     }
 
     pub fn cpu(&self) -> &Cpu {
         &self.cpu
+    }
+
+    pub fn rsp(&self) -> &Rsp {
+        &self.rsp
     }
 
     pub fn bus(&self) -> &Bus {
@@ -30,7 +40,13 @@ impl Console {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         let result = self.cpu.step(&mut self.bus);
         self.bus.tick(CYCLES_PER_INSTRUCTION);
-        result
+        result?;
+        self.rsp_phase += RSP_STEPS;
+        if self.rsp_phase >= CPU_STEPS {
+            self.rsp_phase -= CPU_STEPS;
+            self.rsp.step(&mut self.bus)?;
+        }
+        Ok(())
     }
 
     pub fn run(&mut self, instructions: u64) -> Result<(), Unimplemented> {
@@ -44,7 +60,7 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Interface, Rom, bus::tests::test_rom};
+    use crate::{Interface, Processor, Rom, bus::tests::test_rom};
 
     const LOOP: u32 = 0x1000_FFFF;
     const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
@@ -99,5 +115,33 @@ mod tests {
         let stop = console.run(10).unwrap_err();
 
         assert_eq!(stop.pc, 0xFFFF_FFFF_8000_0400);
+    }
+
+    #[test]
+    fn runs_the_rsp_two_steps_every_three_cpu_steps() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0400_1000, 0x3401_0007);
+        console.bus.write_u32(0x0400_1004, 0x3402_0009);
+        console.bus.write_u32(0x0404_0010, 1);
+
+        console.run(2).unwrap();
+
+        assert_eq!(console.rsp().gpr(1), 7);
+        assert_eq!(console.rsp().gpr(2), 0);
+
+        console.run(1).unwrap();
+
+        assert_eq!(console.rsp().gpr(2), 9);
+    }
+
+    #[test]
+    fn stops_on_an_unimplemented_rsp_instruction() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0400_1000, 0x4A00_0000);
+        console.bus.write_u32(0x0404_0010, 1);
+
+        let stop = console.run(10).unwrap_err();
+
+        assert_eq!((stop.processor, stop.pc), (Processor::Rsp, 0));
     }
 }

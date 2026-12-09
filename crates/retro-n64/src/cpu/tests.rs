@@ -545,6 +545,7 @@ fn stops_on_instructions_not_implemented_yet() {
         assert_eq!(
             stop,
             Unimplemented {
+                processor: Processor::Cpu,
                 pc: 0xFFFF_FFFF_8000_1000,
                 instruction: Instruction(instruction)
             }

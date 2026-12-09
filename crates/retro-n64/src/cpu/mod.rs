@@ -18,7 +18,14 @@ const VECTOR_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const BOOTSTRAP_VECTOR_BASE: u64 = 0xFFFF_FFFF_BFC0_0200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Processor {
+    Cpu,
+    Rsp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unimplemented {
+    pub processor: Processor,
     pub pc: u64,
     pub instruction: Instruction,
 }
@@ -126,7 +133,11 @@ impl Cpu {
                 self.pc = pc;
                 self.next_pc = pc.wrapping_add(4);
                 self.delay_slot = in_delay_slot;
-                Err(Unimplemented { pc, instruction })
+                Err(Unimplemented {
+                    processor: Processor::Cpu,
+                    pc,
+                    instruction,
+                })
             }
         }
     }

@@ -2,6 +2,7 @@ mod boot;
 mod map;
 mod mi;
 mod pi;
+mod sp;
 mod vi;
 
 pub use map::Interface;
@@ -9,6 +10,7 @@ pub use map::Interface;
 use map::{Target, decode};
 use mi::Mi;
 use pi::Pi;
+use sp::Sp;
 use vi::Vi;
 
 use crate::Rom;
@@ -33,7 +35,6 @@ impl RamSize {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Registers {
-    sp: [u32; 16],
     dp: [u32; 8],
     ai: [u32; 8],
     ri: [u32; 8],
@@ -51,6 +52,7 @@ pub struct Bus {
     mi: Mi,
     vi: Vi,
     pi: Pi,
+    sp: Sp,
 }
 
 impl Bus {
@@ -65,6 +67,7 @@ impl Bus {
             mi: Mi::default(),
             vi: Vi::default(),
             pi: Pi::default(),
+            sp: Sp::default(),
         }
     }
 
@@ -105,7 +108,7 @@ impl Bus {
             Interface::Mi => self.mi.read(index),
             Interface::Vi => self.vi.read(index),
             Interface::Pi => self.read_pi(index),
-            Interface::Sp => self.registers.sp[index],
+            Interface::Sp => self.read_sp(index),
             Interface::Dp => self.registers.dp[index],
             Interface::Ai => self.registers.ai[index],
             Interface::Ri => self.registers.ri[index],
@@ -132,7 +135,7 @@ impl Bus {
                 }
             }
             Interface::Pi => self.write_pi(index, value),
-            Interface::Sp => self.registers.sp[index] = value,
+            Interface::Sp => self.write_sp(index, value),
             Interface::Dp => self.registers.dp[index] = value,
             Interface::Ai => self.registers.ai[index] = value,
             Interface::Ri => self.registers.ri[index] = value,
@@ -275,7 +278,6 @@ pub(crate) mod tests {
         let mut bus = bus();
 
         for (index, address) in [
-            0x0404_0000,
             0x0410_0000,
             0x0430_0000,
             0x0440_0000,
@@ -287,12 +289,11 @@ pub(crate) mod tests {
         .into_iter()
         .enumerate()
         {
-            bus.write_u32(address, index as u32 + 1);
+            bus.write_u32(address, (index as u32 + 1) * 2);
         }
 
         assert_eq!(
             [
-                Interface::Sp,
                 Interface::Dp,
                 Interface::Mi,
                 Interface::Vi,
@@ -302,7 +303,7 @@ pub(crate) mod tests {
                 Interface::Si,
             ]
             .map(|interface| bus.register(interface, 0)),
-            [1, 2, 3, 4, 5, 6, 7, 8]
+            [2, 4, 6, 8, 10, 12, 14]
         );
     }
 

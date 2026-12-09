@@ -1,3 +1,4 @@
+pub const SP: u32 = 1;
 pub const VI: u32 = 1 << 3;
 pub const PI: u32 = 1 << 4;
 pub const DP: u32 = 1 << 5;
@@ -78,8 +79,6 @@ fn toggle(state: u32, bit: u32, clear: bool, set: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SP: u32 = 1;
 
     #[test]
     fn reports_the_version_of_the_console() {
