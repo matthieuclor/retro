@@ -1,0 +1,2 @@
+[alias]
+cov = "llvm-cov --workspace --show-missing-lines --fail-under-lines 100"
