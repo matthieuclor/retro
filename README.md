@@ -1,0 +1,98 @@
+# retro
+
+Game console emulators written in Rust and designed for the web first: WebAssembly, WebGPU, wasm SIMD and recompilation to wasm. One crate per console, starting with the Nintendo 64.
+
+## Why
+
+Most emulators are native programs ported to the browser afterwards. In WebAssembly they lose what made them fast: their dynamic recompilers cannot emit native code, their renderers rely on Vulkan or desktop OpenGL, and their SIMD code targets SSE or NEON.
+
+retro takes the opposite approach. Each console is written for the browser from the start:
+
+- the CPU recompiles hot code to WebAssembly modules, compiled to native code by the browser
+- the graphics chips are emulated with WebGPU compute shaders
+- vector units use wasm SIMD (`simd128`), with SSE and NEON for native builds
+- the emulator runs in a Web Worker, with threads through `SharedArrayBuffer`
+
+Every console crate is still a plain Rust library with no browser dependency, so it builds, runs and is debugged natively too.
+
+## Status
+
+Early work. The Nintendo 64 is the first console.
+
+| Crate | Console | State |
+| --- | --- | --- |
+| `retro-n64` | Nintendo 64 | ROM loading: `.z64`, `.v64` and `.n64` byte orders, header, title, game code, video standard |
+
+The roadmap for the N64:
+
+1. ROM loading
+2. Memory map and bus: RDRAM, MI, PI, SI, VI, AI, RI, cartridge, high-level boot
+3. VR4300 CPU interpreter, validated with public test ROMs
+4. Event scheduler and timing
+5. RSP coprocessor with portable SIMD
+6. Software RDP renderer, the accuracy reference
+7. Audio, controllers and saves
+8. Browser frontend: Web Worker, OffscreenCanvas, AudioWorklet, Gamepad API
+9. RDP on WebGPU compute shaders
+10. MIPS to WebAssembly recompiler
+11. Game compatibility
+
+## Approach
+
+Emulators are written from public hardware documentation, such as [n64brew](https://n64brew.dev) for the N64, and from the ideas of existing emulators. Their code is never copied or translated line by line: we learn how the hardware works, then write our own implementation shaped for the web.
+
+## Crates
+
+All crates are prefixed with `retro-`:
+
+| Pattern | Role | Examples |
+| --- | --- | --- |
+| `retro-<console>` | One console, its chips as internal modules | `retro-n64`, `retro-snes` |
+| `retro-cpu-<family>` | A CPU shared by several consoles | `retro-cpu-mips`, `retro-cpu-m68k` |
+| `retro-sound-<chip>` | A sound chip shared by several consoles | `retro-sound-ym2612` |
+| `retro-<tool>` | Shared infrastructure | `retro-core`, `retro-web`, `retro-test` |
+
+Console identifiers: `nes`, `snes`, `n64`, `gb`, `gba`, `nds`, `sms`, `md`, `mcd`, `32x`, `saturn`, `ps1`, `psp`, `a2600`, `a7800`, `lynx`, `jaguar`, `neogeo`, `3do`.
+
+A shared crate is only extracted once a second console needs it.
+
+## Usage
+
+The crates are not published on crates.io. Add one from Git:
+
+```toml
+[dependencies]
+retro-n64 = { git = "https://github.com/matthieuclor/retro" }
+```
+
+```rust,no_run
+use retro_n64::Rom;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("game.z64")?;
+    let rom = Rom::parse(&bytes)?;
+
+    println!("{} ({})", rom.header.title, rom.header.game_code());
+    println!("{:?}, {:?}", rom.byte_order, rom.header.video_standard());
+
+    Ok(())
+}
+```
+
+No ROM, BIOS or firmware is included. Use dumps of games you own.
+
+## Development
+
+```bash
+cargo test --workspace
+cargo cov                                    # tests + coverage, fails under 100% lines
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+`cargo cov` requires [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov).
+
+## References
+
+- [n64brew](https://n64brew.dev): Nintendo 64 hardware documentation
+- [n64-systemtest](https://github.com/lemmy-64/n64-systemtest) and [PeterLemon/N64](https://github.com/PeterLemon/N64): public N64 test ROMs
