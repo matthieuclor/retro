@@ -21,7 +21,7 @@ Early work. The Nintendo 64 is the first console.
 
 | Crate | Console | State |
 | --- | --- | --- |
-| `retro-n64` | Nintendo 64 | ROM loading, memory map, high-level boot, VR4300 integer interpreter (MIPS III, COP0, exceptions, timer interrupt), video beam and VI interrupt, MI interrupts, PI DMA, RSP scalar core with SP DMA, halt, break and signals, RSP vector registers with every vector load and store. 46 CPU and COP0 test ROMs and 20 RSP test ROMs (scalar, SP DMA, vector loads and stores) of PeterLemon/N64 pass |
+| `retro-n64` | Nintendo 64 | ROM loading, memory map, high-level boot, VR4300 integer interpreter (MIPS III, COP0, exceptions, timer interrupt), video beam and VI interrupt, MI interrupts, PI DMA, RSP scalar core with SP DMA, halt, break and signals, RSP vector unit (every load and store, multiply-accumulate, add, compare, clip, reciprocal and square root). 46 CPU and COP0 test ROMs and 49 RSP test ROMs of PeterLemon/N64 pass; 6 ROMs probing undocumented reserved vector opcodes still differ |
 
 The roadmap for the N64:
 

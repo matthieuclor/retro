@@ -49,7 +49,7 @@ fn element(i: Instruction) -> u32 {
 }
 
 impl Rsp {
-    pub(super) fn cop2(&mut self, i: Instruction) -> Result<(), ()> {
+    pub(super) fn cop2(&mut self, i: Instruction) {
         let rt = i.rt();
         let vs = i.rd();
         let e = element(i);
@@ -80,10 +80,9 @@ impl Rsp {
                     _ => self.vce = value as u8,
                 }
             }
-            rs if rs & 0x10 != 0 => return Err(()),
+            rs if rs & 0x10 != 0 => self.compute(i),
             _ => {}
         }
-        Ok(())
     }
 
     pub(super) fn load_vector(&mut self, bus: &Bus, i: Instruction) {

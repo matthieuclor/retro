@@ -34,7 +34,7 @@ fn machine(program: &[u32], status: u32) -> (Rsp, Bus) {
 
 fn run(rsp: &mut Rsp, bus: &mut Bus, steps: usize) {
     for _ in 0..steps {
-        rsp.step(bus).unwrap();
+        rsp.step(bus);
     }
 }
 
@@ -226,25 +226,6 @@ fn breaks_into_a_halt_and_interrupts_the_cpu() {
     assert_eq!(rsp.gpr(1), 0);
 }
 
-#[test]
-fn stops_on_vector_computational_instructions() {
-    for instruction in [0x4A00_0000, 0x4B20_0000] {
-        let (mut rsp, mut bus) = machine(&[NOP, instruction], 1);
-        rsp.step(&mut bus).unwrap();
-
-        let stop = rsp.step(&mut bus).unwrap_err();
-
-        assert_eq!(
-            stop,
-            Unimplemented {
-                processor: Processor::Rsp,
-                pc: 4,
-                instruction: Instruction(instruction),
-            }
-        );
-    }
-}
-
 fn lwc2(kind: u32, base: u32, vt: u32, element: u32, offset: u32) -> u32 {
     (0x32 << 26) | (base << 21) | (vt << 16) | (kind << 11) | (element << 7) | (offset & 0x7F)
 }
@@ -292,6 +273,7 @@ fn moves_between_scalar_and_vector_registers() {
         cop2(6, 5, 2, 0),
         cop2(2, 9, 3, 0),
         cop2(1, 10, 0, 0),
+        0x4A00_0000 | (2 << 16) | (2 << 11) | (11 << 6) | 0x14,
     ];
     let (rsp, _) = machine_run(&program);
 
@@ -306,6 +288,10 @@ fn moves_between_scalar_and_vector_registers() {
     assert_eq!(rsp.gpr(8), 0x1234);
     assert_eq!(rsp.gpr(9), 1);
     assert_eq!(rsp.gpr(10), 0);
+    assert_eq!(
+        rsp.vpr(11),
+        Vector([0x2468, 0x0024, 0x6800, 0, 0, 0, 0, 0x0024])
+    );
 }
 
 fn machine_run(program: &[u32]) -> (Rsp, Bus) {

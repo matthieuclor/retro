@@ -1,8 +1,9 @@
+mod compute;
 mod vector;
 
 pub use vector::Vector;
 
-use crate::{Bus, Instruction, Processor, Unimplemented};
+use crate::{Bus, Instruction};
 
 const LINK: usize = 31;
 const PC_MASK: u32 = 0xFFC;
@@ -16,6 +17,9 @@ pub struct Rsp {
     vco: u16,
     vcc: u16,
     vce: u8,
+    accumulator: [i64; 8],
+    div_in: Option<u16>,
+    div_out: u16,
 }
 
 impl Rsp {
@@ -27,56 +31,40 @@ impl Rsp {
         self.vpr[index]
     }
 
-    pub fn step(&mut self, bus: &mut Bus) -> Result<(), Unimplemented> {
+    pub fn step(&mut self, bus: &mut Bus) {
         if bus.rsp_halted() {
-            return Ok(());
+            return;
         }
         let (pc, delay_slot) = bus.rsp_pc();
         let instruction = Instruction(bus.imem_word(pc));
-        let target = self.execute(bus, instruction, pc, delay_slot);
+        let branch = self.execute(bus, instruction, pc, delay_slot);
         self.gpr[0] = 0;
-        match target {
-            Ok(branch) => {
-                bus.advance_rsp_pc(branch.unwrap_or(delay_slot + 4));
-                Ok(())
-            }
-            Err(()) => Err(Unimplemented {
-                processor: Processor::Rsp,
-                pc: u64::from(pc),
-                instruction,
-            }),
-        }
+        bus.advance_rsp_pc(branch.unwrap_or(delay_slot + 4));
     }
 
-    fn execute(
-        &mut self,
-        bus: &mut Bus,
-        i: Instruction,
-        pc: u32,
-        delay_slot: u32,
-    ) -> Result<Option<u32>, ()> {
+    fn execute(&mut self, bus: &mut Bus, i: Instruction, pc: u32, delay_slot: u32) -> Option<u32> {
         let rs = self.gpr[i.rs()];
         let rt = self.gpr[i.rt()];
         let immediate = i.signed_immediate() as u32;
         let branch = |taken: bool| taken.then(|| delay_slot.wrapping_add(immediate << 2));
         let link = (pc + 8) & PC_MASK;
         match i.opcode() {
-            0x00 => return Ok(self.special(bus, i, link)),
+            0x00 => return self.special(bus, i, link),
             0x01 => {
                 if i.rt() & 0x10 != 0 {
                     self.gpr[LINK] = link;
                 }
-                return Ok(branch(((rs as i32) < 0) != (i.rt() & 1 != 0)));
+                return branch(((rs as i32) < 0) != (i.rt() & 1 != 0));
             }
-            0x02 => return Ok(Some(i.target() as u32)),
+            0x02 => return Some(i.target() as u32),
             0x03 => {
                 self.gpr[LINK] = link;
-                return Ok(Some(i.target() as u32));
+                return Some(i.target() as u32);
             }
-            0x04 => return Ok(branch(rs == rt)),
-            0x05 => return Ok(branch(rs != rt)),
-            0x06 => return Ok(branch(rs as i32 <= 0)),
-            0x07 => return Ok(branch(rs as i32 > 0)),
+            0x04 => return branch(rs == rt),
+            0x05 => return branch(rs != rt),
+            0x06 => return branch(rs as i32 <= 0),
+            0x07 => return branch(rs as i32 > 0),
             0x08 | 0x09 => self.gpr[i.rt()] = rs.wrapping_add(immediate),
             0x0A => self.gpr[i.rt()] = u32::from((rs as i32) < (immediate as i32)),
             0x0B => self.gpr[i.rt()] = u32::from(rs < immediate),
@@ -85,7 +73,7 @@ impl Rsp {
             0x0E => self.gpr[i.rt()] = rs ^ i.immediate() as u32,
             0x0F => self.gpr[i.rt()] = (i.immediate() as u32) << 16,
             0x10 => self.cop0(bus, i),
-            0x12 => self.cop2(i)?,
+            0x12 => self.cop2(i),
             0x32 => self.load_vector(bus, i),
             0x3A => self.store_vector(bus, i),
             0x20 => self.gpr[i.rt()] = load(bus, rs.wrapping_add(immediate), 1) as i8 as u32,
@@ -98,7 +86,7 @@ impl Rsp {
             0x2B => store(bus, rs.wrapping_add(immediate), rt, 4),
             _ => {}
         }
-        Ok(None)
+        None
     }
 
     fn special(&mut self, bus: &mut Bus, i: Instruction, link: u32) -> Option<u32> {

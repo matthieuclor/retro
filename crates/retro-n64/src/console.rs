@@ -44,7 +44,7 @@ impl Console {
         self.rsp_phase += RSP_STEPS;
         if self.rsp_phase >= CPU_STEPS {
             self.rsp_phase -= CPU_STEPS;
-            self.rsp.step(&mut self.bus)?;
+            self.rsp.step(&mut self.bus);
         }
         Ok(())
     }
@@ -60,7 +60,7 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Interface, Processor, Rom, bus::tests::test_rom};
+    use crate::{Interface, Rom, bus::tests::test_rom};
 
     const LOOP: u32 = 0x1000_FFFF;
     const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
@@ -132,16 +132,5 @@ mod tests {
         console.run(1).unwrap();
 
         assert_eq!(console.rsp().gpr(2), 9);
-    }
-
-    #[test]
-    fn stops_on_an_unimplemented_rsp_instruction() {
-        let mut console = console(&[LOOP, 0]);
-        console.bus.write_u32(0x0400_1000, 0x4A00_0000);
-        console.bus.write_u32(0x0404_0010, 1);
-
-        let stop = console.run(10).unwrap_err();
-
-        assert_eq!((stop.processor, stop.pc), (Processor::Rsp, 0));
     }
 }
