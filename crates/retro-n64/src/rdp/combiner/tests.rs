@@ -65,7 +65,9 @@ fn selects_the_rgb_inputs() {
         [19, 26, 0]
     );
     assert_eq!(
-        (6..17).map(|code| inputs.rgb_c(code, 1)).collect::<Vec<_>>(),
+        (6..17)
+            .map(|code| inputs.rgb_c(code, 1))
+            .collect::<Vec<_>>(),
         [23, 4, 8, 12, 0xFF, 0x80, 16, 28, 29, 27, 0]
     );
     assert_eq!(
@@ -92,10 +94,7 @@ fn selects_the_alpha_inputs() {
 fn extends_and_clamps_nine_bit_values() {
     assert_eq!(extend(0x17F), 0x17F);
     assert_eq!(extend(0x180), -0x80);
-    assert_eq!(
-        [0x7F, 0xFF, 0x100, 0x180].map(clamp),
-        [0x7F, 0xFF, 0xFF, 0]
-    );
+    assert_eq!([0x7F, 0xFF, 0x100, 0x180].map(clamp), [0x7F, 0xFF, 0xFF, 0]);
 }
 
 #[test]
@@ -105,10 +104,7 @@ fn evaluates_the_combiner_equation() {
         alpha: [3, 7, 4, 7],
     };
 
-    assert_eq!(
-        evaluate(&stage, &inputs()),
-        [0x8000, 0x4040, 0x2060, 0x80]
-    );
+    assert_eq!(evaluate(&stage, &inputs()), [0x8000, 0x4040, 0x2060, 0x80]);
 }
 
 #[test]

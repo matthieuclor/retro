@@ -41,7 +41,10 @@ fn fills_16_bit_pixels_up_to_the_scissor_edge() {
     );
 
     assert_eq!(rdram[..8], [0, 0, 0x22, 0x22, 0x11, 0x11, 0x22, 0x22]);
-    assert_eq!(rdram[8..16], [0x11, 0x11, 0x22, 0x22, 0x11, 0x11, 0x22, 0x22]);
+    assert_eq!(
+        rdram[8..16],
+        [0x11, 0x11, 0x22, 0x22, 0x11, 0x11, 0x22, 0x22]
+    );
     assert_eq!(rdram[16..18], [0x11, 0x11]);
     assert_eq!(rdram[18..], [0; 14]);
 }
@@ -188,7 +191,7 @@ fn switches_to_the_low_edge_at_the_middle_line_and_clips() {
 fn latches_the_state_commands() {
     let mut rdp = Rdp::default();
     for word in [
-        0x2A00_0123_0456_7890,
+        0x2A12_3456_0456_7890,
         0x2B00_0000_0ABC_DEF0,
         0x2C00_0000_0002_0003,
         0x2E00_0000_1234_5678,
@@ -202,10 +205,13 @@ fn latches_the_state_commands() {
     }
 
     assert_eq!(rdp.key_width, [0xABC, 0x123, 0x456]);
-    assert_eq!(rdp.inputs.key_center, [0xDE, 0x78, 0x00]);
-    assert_eq!(rdp.inputs.key_scale, [0xF0, 0x90, 0x00]);
-    assert_eq!((rdp.inputs.k4, rdp.inputs.k5), (1, 3));
-    assert_eq!((rdp.primitive_depth, rdp.primitive_slope), (0x1234_0000, 0x5678));
+    assert_eq!(rdp.inputs.key_center, [0xDE, 0x04, 0x78, 0]);
+    assert_eq!(rdp.inputs.key_scale, [0xF0, 0x56, 0x90, 0]);
+    assert_eq!((rdp.inputs.k4, rdp.inputs.k5), (0x100, 3));
+    assert_eq!(
+        (rdp.primitive_depth, rdp.primitive_slope),
+        (0x1234_0000, 0x5678)
+    );
     assert_eq!(rdp.fog_color, [1, 2, 3, 4]);
     assert_eq!(rdp.blend_color, [5, 6, 7, 8]);
     assert_eq!(rdp.inputs.primitive, [9, 10, 11, 12]);
@@ -265,13 +271,15 @@ fn draws_primitive_colored_rectangles_in_two_cycle_mode() {
     let modes = (TWO_CYCLE << 52) | (1 << ANTIALIAS);
 
     assert_eq!(shade(modes, &[fill_rectangle(3, 2, 1, 0)]), RECTANGLE);
-    assert_eq!(shade(TWO_CYCLE << 52, &[fill_rectangle(3, 2, 1, 0)]), RECTANGLE);
+    assert_eq!(
+        shade(TWO_CYCLE << 52, &[fill_rectangle(3, 2, 1, 0)]),
+        RECTANGLE
+    );
 }
 
 #[test]
 fn draws_clipped_right_major_triangles_at_a_constant_depth() {
-    let modes =
-        (1 << PRIMITIVE_DEPTH) | (1 << DEPTH_COMPARE) | (1 << DEPTH_UPDATE) | (1 << ANTIALIAS);
+    let modes = (1 << PRIMITIVE_DEPTH) | (1 << DEPTH_UPDATE) | (1 << ANTIALIAS);
     let commands = [
         &[0x2E00_0000_0100_0000][..],
         &triangle(false, [16, 8, 0], [(4.0, 0.0), (6.0, 0.0), (2.0, 0.0)]),

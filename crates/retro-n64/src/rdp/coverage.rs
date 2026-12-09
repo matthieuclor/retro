@@ -35,15 +35,27 @@ pub fn masks(span: &Span, flip: bool) -> [u8; WIDTH] {
         let shift = if line < 2 { 4 } else { 0 };
         let shifted = mask << shift;
         if span.invalid[line] {
-            masks[start..=end].iter_mut().for_each(|cell| *cell &= !shifted);
+            masks[start..=end]
+                .iter_mut()
+                .for_each(|cell| *cell &= !shifted);
             continue;
         }
         let (minor, major) = (span.minor[line], span.major[line]);
         let (minor_pixel, major_pixel) = ((minor >> 3) as usize, (major >> 3) as usize);
         let (first, second, inner, outer) = if flip {
-            (major_pixel, minor_pixel, left_edge(major, mask), right_edge(minor, mask))
+            (
+                major_pixel,
+                minor_pixel,
+                left_edge(major, mask),
+                right_edge(minor, mask),
+            )
         } else {
-            (minor_pixel, major_pixel, left_edge(minor, mask), right_edge(major, mask))
+            (
+                minor_pixel,
+                major_pixel,
+                left_edge(minor, mask),
+                right_edge(major, mask),
+            )
         };
         let clear = |cell: &mut u8| *cell &= !shifted;
         masks.iter_mut().take(first + 1).skip(start).for_each(clear);

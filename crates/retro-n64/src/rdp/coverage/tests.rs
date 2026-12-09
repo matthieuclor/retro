@@ -35,7 +35,11 @@ fn intersects_both_edges_inside_a_single_pixel() {
 #[test]
 fn leaves_crossed_and_empty_spans_uncovered() {
     assert_eq!(masks(&span(1, 1, 16, 8), false)[1], 0);
-    assert!(masks(&span(2, 1, 8, 24), false).iter().all(|mask| *mask == 0));
+    assert!(
+        masks(&span(2, 1, 8, 24), false)
+            .iter()
+            .all(|mask| *mask == 0)
+    );
 }
 
 #[test]

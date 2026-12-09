@@ -77,8 +77,14 @@ fn corrects_shade_with_the_coverage_offsets() {
         offset_y: 2,
     };
 
-    assert_eq!(correct_shade(&values, full(), &gradients), [0xFF, 0x80, 0, 0xFF]);
-    assert_eq!(correct_shade(&values, partial, &gradients), [0xFF, 0x81, 0, 0xFF]);
+    assert_eq!(
+        correct_shade(&values, full(), &gradients),
+        [0xFF, 0x80, 0, 0xFF]
+    );
+    assert_eq!(
+        correct_shade(&values, partial, &gradients),
+        [0xFF, 0x81, 0, 0xFF]
+    );
 }
 
 #[test]
@@ -117,11 +123,20 @@ fn keeps_valid_spans_between_the_first_and_last_lines() {
     let primitive = Primitive {
         first: 1,
         last: 2,
-        spans: vec![span(0, true), span(1, true), span(2, false), span(2, true), span(3, true)],
+        spans: vec![
+            span(0, true),
+            span(1, true),
+            span(2, false),
+            span(2, true),
+            span(3, true),
+        ],
         ..Primitive::default()
     };
 
-    assert_eq!(rows(&primitive).map(|span| span.y).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        rows(&primitive).map(|span| span.y).collect::<Vec<_>>(),
+        [1, 2]
+    );
 }
 
 #[test]
@@ -147,6 +162,11 @@ fn dithers_with_the_field_line_and_fresh_noise() {
     assert_eq!(rdp.dither(1, 2), (2, 6));
     assert_eq!(rdp.inputs.noise, 0x1A0);
     assert_eq!(self::rdp(0).dither(1, 0), (6, 6));
+}
+
+#[test]
+fn dithers_color_with_noise() {
+    assert_eq!(rdp(8 << 36).dither(0, 0), (0x26, 0));
 }
 
 #[test]
@@ -246,18 +266,36 @@ fn passes_every_pixel_without_depth_compare() {
     let mut count = 4;
 
     let mut plain = rdp(0);
-    let result = plain.depth_test(&memory, 0, 0, &gradients, &mut count, 3).unwrap();
+    let result = plain
+        .depth_test(&memory, 0, 0, &gradients, &mut count, 3)
+        .unwrap();
     assert!(!result.blend && !result.wrapped);
-    assert_eq!(plain.latches.shift, Shift { first: 0, second: 4 });
+    assert_eq!(
+        plain.latches.shift,
+        Shift {
+            first: 0,
+            second: 4
+        }
+    );
 
     gradients.encoded = 0xC;
     let mut antialiased = rdp(bit(3));
-    let result = antialiased.depth_test(&memory, 0, 0, &gradients, &mut count, 4).unwrap();
+    let result = antialiased
+        .depth_test(&memory, 0, 0, &gradients, &mut count, 4)
+        .unwrap();
     assert!(!result.blend && result.wrapped);
-    assert_eq!(antialiased.latches.past_shift, Shift { first: 0, second: 3 });
+    assert_eq!(
+        antialiased.latches.past_shift,
+        Shift {
+            first: 0,
+            second: 3
+        }
+    );
     assert_eq!(antialiased.latches.past_slope, 0xF);
 
-    let result = rdp(bit(14)).depth_test(&memory, 0, 0, &gradients, &mut count, 4).unwrap();
+    let result = rdp(bit(14))
+        .depth_test(&memory, 0, 0, &gradients, &mut count, 4)
+        .unwrap();
     assert!(result.blend);
 }
 
@@ -272,14 +310,33 @@ fn compares_against_the_depth_buffer() {
     let mut rdp = rdp(bit(4) | bit(3));
     let mut count = 4;
 
-    let result = rdp.depth_test(&memory, 0, 0xF90, &gradients, &mut count, 3).unwrap();
+    let result = rdp
+        .depth_test(&memory, 0, 0xF90, &gradients, &mut count, 3)
+        .unwrap();
     assert!(result.blend && !result.wrapped);
-    assert_eq!(rdp.latches.shift, Shift { first: 2, second: 0 });
-    assert_eq!(rdp.latches.past_shift, Shift { first: 2, second: 0 });
-    assert!(rdp.depth_test(&memory, 0, 0x1100, &gradients, &mut count, 3).is_none());
+    assert_eq!(
+        rdp.latches.shift,
+        Shift {
+            first: 2,
+            second: 0
+        }
+    );
+    assert_eq!(
+        rdp.latches.past_shift,
+        Shift {
+            first: 2,
+            second: 0
+        }
+    );
+    assert!(
+        rdp.depth_test(&memory, 0, 0x1100, &gradients, &mut count, 3)
+            .is_none()
+    );
 
     rdp.modes = Modes(bit(4) | bit(3) | (1 << 10));
-    let result = rdp.depth_test(&memory, 0, 0xF90, &gradients, &mut count, 7).unwrap();
+    let result = rdp
+        .depth_test(&memory, 0, 0xF90, &gradients, &mut count, 7)
+        .unwrap();
     assert!(!result.blend && result.wrapped);
     assert_eq!(count, 3);
 }
@@ -329,7 +386,12 @@ fn selects_the_blender_factors() {
 
     assert_eq!(
         factors,
-        [(0x40, 0xBF, false), (0x50, 0xA0, true), (0x60, 0xFF, false), (0, 0, false)]
+        [
+            (0x40, 0xBF, false),
+            (0x50, 0xA0, true),
+            (0x60, 0xFF, false),
+            (0, 0, false)
+        ]
     );
 }
 
@@ -337,9 +399,18 @@ fn selects_the_blender_factors() {
 fn blends_or_passes_colors_through_a_cycle() {
     let modes = NO_DITHERING | mux(0, M, 1);
     let blend = blending(modes);
-    let expected = blender::blend([1, 2, 3], [7, 8, 9], blend.factors(0), Shift::default(), true);
+    let expected = blender::blend(
+        [1, 2, 3],
+        [7, 8, 9],
+        blend.factors(0),
+        Shift::default(),
+        true,
+    );
 
-    assert_eq!(blending(modes | bit(7)).blend_cycle(0, 0, &pass(true, false)), [7, 8, 9]);
+    assert_eq!(
+        blending(modes | bit(7)).blend_cycle(0, 0, &pass(true, false)),
+        [7, 8, 9]
+    );
     assert_eq!(blend.blend_cycle(0, 0, &pass(false, true)), [1, 2, 3]);
     assert_eq!(blend.blend_cycle(0, 0, &pass(true, true)), expected);
 
@@ -372,8 +443,17 @@ fn shows_one_cycle_pixels_by_coverage_or_center() {
 #[test]
 fn pipelines_the_two_blender_cycles() {
     let mut rdp = blending(NO_DITHERING | mux(0, M, 1) | mux(1, M, 2));
-    rdp.latches.past_shift = Shift { first: 1, second: 0 };
-    let expected = blender::blend([1, 2, 3], [7, 8, 9], rdp.factors(0), rdp.latches.past_shift, false);
+    rdp.latches.past_shift = Shift {
+        first: 1,
+        second: 0,
+    };
+    let expected = blender::blend(
+        [1, 2, 3],
+        [7, 8, 9],
+        rdp.factors(0),
+        rdp.latches.past_shift,
+        false,
+    );
 
     rdp.blend_first();
 
@@ -389,8 +469,26 @@ fn writes_color_and_depth() {
     let mut gradients = gradients();
     gradients.encoded = 6;
 
-    rdp(bit(5)).write(&mut memory, 0, [0xF8, 0, 0], &pass(false, false), 8, 0, 0x1000, &gradients);
-    rdp(0).write(&mut memory, 1, [0xF8, 0, 0], &pass(false, false), 8, 0, 0x1000, &gradients);
+    rdp(bit(5)).write(
+        &mut memory,
+        0,
+        [0xF8, 0, 0],
+        &pass(false, false),
+        8,
+        0,
+        0x1000,
+        &gradients,
+    );
+    rdp(0).write(
+        &mut memory,
+        1,
+        [0xF8, 0, 0],
+        &pass(false, false),
+        8,
+        0,
+        0x1000,
+        &gradients,
+    );
 
     assert_eq!(memory.read16(0), (0xF801, 3));
     assert_eq!(memory.read16(1), (0xF801, 3));

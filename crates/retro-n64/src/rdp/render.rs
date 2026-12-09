@@ -1,7 +1,7 @@
 use super::{
     ALPHA_COMPARE, ALPHA_COVERAGE, ANTIALIAS, COLOR_ON_COVERAGE, COVERAGE_TIMES_ALPHA,
-    DEPTH_COMPARE, DEPTH_UPDATE, FILL, FORCE_BLEND, IMAGE_READ, KEY, ONE_CYCLE,
-    PRIMITIVE_DEPTH, RANDOM_ALPHA, Rdp, TWO_CYCLE,
+    DEPTH_COMPARE, DEPTH_UPDATE, FILL, FORCE_BLEND, IMAGE_READ, KEY, ONE_CYCLE, PRIMITIVE_DEPTH,
+    RANDOM_ALPHA, Rdp, TWO_CYCLE,
     blender::{self, Factors, MEMORY, Shift},
     combiner::{self, Rgba},
     coverage::{self, Coverage},
@@ -78,12 +78,12 @@ fn advance(values: &mut [i32; 5], step: &[i32; 5], count: i32) {
 }
 
 fn rows(primitive: &Primitive) -> impl Iterator<Item = &Span> {
-        let (first, last) = (primitive.first, primitive.last);
-        primitive
-            .spans
-            .iter()
-            .filter(move |span| span.valid && span.y >= first && span.y <= last)
-    }
+    let (first, last) = (primitive.first, primitive.last);
+    primitive
+        .spans
+        .iter()
+        .filter(move |span| span.valid && span.y >= first && span.y <= last)
+}
 
 impl Rdp {
     pub(super) fn render(&mut self, primitive: &Primitive, rdram: &mut [u8]) {
@@ -179,11 +179,20 @@ impl Rdp {
             self.combine_final(alpha_dither, &mut count);
             let read = self.read(memory, pixel);
             self.latches.memory = read;
-            if let Some(pass) = self.depth_test(memory, pixel, z, gradients, &mut count, read.coverage)
-                && let Some(color) =
-                    self.blend_one(color_dither, &pass, count, coverage.center)
+            if let Some(pass) =
+                self.depth_test(memory, pixel, z, gradients, &mut count, read.coverage)
+                && let Some(color) = self.blend_one(color_dither, &pass, count, coverage.center)
             {
-                self.write(memory, pixel, color, &pass, count, read.coverage, z, gradients);
+                self.write(
+                    memory,
+                    pixel,
+                    color,
+                    &pass,
+                    count,
+                    read.coverage,
+                    z,
+                    gradients,
+                );
             }
             advance(&mut values, &gradients.step, 1);
             x += step;
@@ -232,7 +241,16 @@ impl Rdp {
                 && self.alpha_test(alpha)
             {
                 let color = self.blend_second(color_dither, &pass);
-                self.write(memory, pixel, color, &pass, count, read.coverage, z, gradients);
+                self.write(
+                    memory,
+                    pixel,
+                    color,
+                    &pass,
+                    count,
+                    read.coverage,
+                    z,
+                    gradients,
+                );
             }
             (color_dither, alpha_dither) = self.dither(x, y);
             values[DEPTH] = values[DEPTH].wrapping_add(gradients.step[DEPTH]);
@@ -294,7 +312,11 @@ impl Rdp {
         };
         let key_alpha = combiner::key_alpha(raw, self.key_width);
         for channel in 0..3 {
-            pixel[channel] = combiner::clamp(if key { bypass[channel] } else { raw[channel] >> 8 });
+            pixel[channel] = combiner::clamp(if key {
+                bypass[channel]
+            } else {
+                raw[channel] >> 8
+            });
         }
         self.inputs.combined = [raw[0] >> 8, raw[1] >> 8, raw[2] >> 8, raw[3]];
         let scaled = (pixel[3] * *count as i32 + 4) >> 3;
@@ -303,7 +325,12 @@ impl Rdp {
             *count = ((scaled >> 5) & 0xF) as u32;
         }
         pixel[3] = if self.modes.flag(ALPHA_COVERAGE) {
-            if times_alpha { scaled } else { (*count << 5) as i32 }.min(0xFF)
+            if times_alpha {
+                scaled
+            } else {
+                (*count << 5) as i32
+            }
+            .min(0xFF)
         } else if key {
             key_alpha
         } else {

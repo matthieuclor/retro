@@ -41,9 +41,18 @@ fn encodes_slopes_and_finds_their_highest_bit() {
 fn passes_opaque_pixels_in_front_or_over_an_empty_buffer() {
     let stored = compress(0x1000);
 
-    assert_eq!(compare(test(0xF90, stored, 0), 0, false, 8), outcome(true, true));
-    assert_eq!(compare(test(0x1100, stored, 0), 0, false, 8), outcome(false, true));
-    assert_eq!(compare(test(0x1100, stored, 0), 0, true, 8), outcome(false, true));
+    assert_eq!(
+        compare(test(0xF90, stored, 0), 0, false, 8),
+        outcome(true, true)
+    );
+    assert_eq!(
+        compare(test(0x1100, stored, 0), 0, false, 8),
+        outcome(false, true)
+    );
+    assert_eq!(
+        compare(test(0x1100, stored, 0), 0, true, 8),
+        outcome(false, true)
+    );
     assert_eq!(
         compare(test(0x1100, compress(MAX), 0), 0, true, 8),
         outcome(true, false)
@@ -62,24 +71,42 @@ fn scales_coverage_of_interpenetrating_pixels() {
             coverage: Some(7),
         }
     );
-    assert_eq!(compare(test(0xF90, stored, 0), 1, false, 8), outcome(true, true));
+    assert_eq!(
+        compare(test(0xF90, stored, 0), 1, false, 8),
+        outcome(true, true)
+    );
 }
 
 #[test]
 fn passes_transparent_pixels_strictly_in_front() {
     let stored = compress(0x1000);
 
-    assert_eq!(compare(test(0xF90, stored, 0), 2, false, 8), outcome(true, true));
-    assert_eq!(compare(test(0x1100, stored, 0), 2, false, 8), outcome(false, true));
+    assert_eq!(
+        compare(test(0xF90, stored, 0), 2, false, 8),
+        outcome(true, true)
+    );
+    assert_eq!(
+        compare(test(0x1100, stored, 0), 2, false, 8),
+        outcome(false, true)
+    );
 }
 
 #[test]
 fn passes_decals_within_the_slope_range() {
     let stored = compress(0x1000);
 
-    assert_eq!(compare(test(0xF90, stored, 0), DECAL, false, 8), outcome(true, true));
-    assert_eq!(compare(test(0xE00, stored, 0), DECAL, false, 8), outcome(false, false));
-    assert_eq!(compare(test(0, stored | 3, 3), DECAL, false, 8), outcome(true, true));
+    assert_eq!(
+        compare(test(0xF90, stored, 0), DECAL, false, 8),
+        outcome(true, true)
+    );
+    assert_eq!(
+        compare(test(0xE00, stored, 0), DECAL, false, 8),
+        outcome(false, false)
+    );
+    assert_eq!(
+        compare(test(0, stored | 3, 3), DECAL, false, 8),
+        outcome(true, true)
+    );
     assert_eq!(
         compare(test(0x3BFF8, compress(0x3C000), 0), DECAL, false, 8),
         outcome(true, true)

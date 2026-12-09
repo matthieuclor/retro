@@ -140,7 +140,11 @@ impl Image {
                 let (value, hidden) = memory.read16((self.address >> 1).wrapping_add(pixel));
                 let value = i32::from(value);
                 let (color, coverage) = if self.format == RGBA {
-                    let color = [(value >> 8) & 0xF8, (value & 0x7C0) >> 3, (value & 0x3E) << 2];
+                    let color = [
+                        (value >> 8) & 0xF8,
+                        (value & 0x7C0) >> 3,
+                        (value & 0x3E) << 2,
+                    ];
                     (color, ((value & 1) << 2) as u32 | u32::from(hidden))
                 } else {
                     ([value >> 8; 3], ((value >> 5) & 7) as u32)
@@ -194,7 +198,11 @@ impl Image {
 pub fn final_coverage(destination: u32, blend: bool, coverage: u32, memory: u32) -> u32 {
     match destination {
         CLAMP => {
-            let sum = if blend { coverage + memory } else { coverage.wrapping_sub(1) };
+            let sum = if blend {
+                coverage + memory
+            } else {
+                coverage.wrapping_sub(1)
+            };
             if sum & 8 != 0 { 7 } else { sum & 7 }
         }
         WRAP => (coverage + memory) & 7,
@@ -203,7 +211,13 @@ pub fn final_coverage(destination: u32, blend: bool, coverage: u32, memory: u32)
     }
 }
 
-pub fn dither_values(mode: u32, x: i32, y: i32, noise: i32, random: &mut impl FnMut() -> i32) -> (i32, i32) {
+pub fn dither_values(
+    mode: u32,
+    x: i32,
+    y: i32,
+    noise: i32,
+    random: &mut impl FnMut() -> i32,
+) -> (i32, i32) {
     let index = (((y & 3) << 2) | (x & 3)) as usize;
     let (rgb_mode, alpha_mode) = (mode >> 2, mode & 3);
     let pattern = if rgb_mode & 1 != 0 { BAYER } else { MAGIC }[index];

@@ -150,7 +150,11 @@ pub fn key_alpha(color: Rgba, width: [i32; 3]) -> i32 {
     let key = |channel: usize| {
         let mut value = (color[channel] << 15) >> 15;
         if value > 0 {
-            value = if value & 0xF == 8 { 0x10 - value } else { -value };
+            value = if value & 0xF == 8 {
+                0x10 - value
+            } else {
+                -value
+            };
         }
         (width[channel] << 4) + value
     };

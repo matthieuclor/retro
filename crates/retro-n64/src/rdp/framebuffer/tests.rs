@@ -55,7 +55,12 @@ fn fills_pixels_of_every_size() {
     image(3, RGBA).fill(&mut memory, 2, 0x0001_0000);
     image(3, RGBA).fill(&mut memory, 3, 0x0000_0001);
 
-    assert_eq!(rdram, [0, 0x22, 0, 0, 0x55, 0x01, 0x66, 0x02, 0, 1, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(
+        rdram,
+        [
+            0, 0x22, 0, 0, 0x55, 0x01, 0x66, 0x02, 0, 1, 0, 0, 0, 0, 0, 1
+        ]
+    );
     assert_eq!(hidden, [CLEAN, CLEAN, 3, 0, 3, 0, 0, 3]);
 }
 
@@ -128,7 +133,10 @@ fn writes_pixels_of_every_size() {
 
     assert_eq!(
         rdram,
-        [0, 0xFF, 0xFF, 0x81, 0xFC, 0x03, 0xFF, 0xA0, 0xFF, 0x81, 0x0F, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF]
+        [
+            0, 0xFF, 0xFF, 0x81, 0xFC, 0x03, 0xFF, 0xA0, 0xFF, 0x81, 0x0F, 0xE0, 0xFF, 0xFF, 0xFF,
+            0xFF
+        ]
     );
     assert_eq!(hidden, [CLEAN, CLEAN, 2, 0, 3, 0, CLEAN, CLEAN]);
 }
