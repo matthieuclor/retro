@@ -21,7 +21,7 @@ Early work. The Nintendo 64 is the first console.
 
 | Crate | Console | State |
 | --- | --- | --- |
-| `retro-n64` | Nintendo 64 | ROM loading: `.z64`, `.v64` and `.n64` byte orders, header, title, game code, video standard |
+| `retro-n64` | Nintendo 64 | ROM loading, memory map, high-level boot, VR4300 integer interpreter (MIPS III, COP0, exceptions, timer interrupt). All 43 integer CPU test ROMs of PeterLemon/N64 pass |
 
 The roadmap for the N64:
 
