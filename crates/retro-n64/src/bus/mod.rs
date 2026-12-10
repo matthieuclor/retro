@@ -51,6 +51,7 @@ pub struct Bus {
     dmem: Vec<u8>,
     imem: Vec<u8>,
     pif: Pif,
+    save: Option<Save>,
     cartridge: Vec<u8>,
     registers: Registers,
     mi: Mi,
@@ -69,6 +70,7 @@ impl Bus {
             dmem: vec![0; RSP_MEMORY_SIZE],
             imem: vec![0; RSP_MEMORY_SIZE],
             pif: Pif::default(),
+            save: None,
             cartridge: rom.data().to_vec(),
             registers: Registers::default(),
             mi: Mi::default(),
@@ -145,11 +147,11 @@ impl Bus {
     }
 
     pub fn set_save(&mut self, save: Option<Save>) {
-        self.pif.set_save(save);
+        self.save = save;
     }
 
     pub fn save(&self) -> Option<&Save> {
-        self.pif.save()
+        self.save.as_ref()
     }
 
     pub fn interrupt_pending(&self) -> bool {
@@ -180,6 +182,11 @@ impl Bus {
             Target::Imem(offset) => copy(&self.imem, offset),
             Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
             Target::PifRam(offset) => copy(&self.pif.ram, offset),
+            Target::CartridgeSave(offset) => {
+                let mut bytes = [0; N];
+                self.read_save(offset, &mut bytes);
+                bytes
+            }
             Target::Register(interface, index) if N <= 4 => {
                 let word = self.register(interface, index).to_be_bytes();
                 copy(&word, address as usize % 4)
@@ -198,12 +205,37 @@ impl Bus {
                 self.pif.written(offset, N);
                 self.si_complete();
             }
+            Target::CartridgeSave(offset) => self.write_save(offset, &bytes),
             Target::Register(interface, index) => {
                 let mut word = [0; 4];
                 paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
                 self.write_register(interface, index, u32::from_be_bytes(word));
             }
             Target::CartridgeRom(_) | Target::RdramRegisters | Target::Unmapped => {}
+        }
+    }
+}
+
+impl Bus {
+    fn read_save(&self, offset: usize, bytes: &mut [u8]) {
+        if let Some(save) = &self.save {
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte = save.read(offset + index);
+            }
+        }
+    }
+
+    fn write_save(&mut self, offset: usize, bytes: &[u8]) {
+        let Some(save) = self.save.as_mut() else {
+            return;
+        };
+        match <[u8; 4]>::try_from(bytes) {
+            Ok(word) => save.write_word(offset, u32::from_be_bytes(word)),
+            Err(_) => {
+                for (index, &byte) in bytes.iter().enumerate() {
+                    save.write(offset + index, byte);
+                }
+            }
         }
     }
 }

@@ -32,7 +32,7 @@ impl Bus {
         match index {
             DRAM_ADDR => self.si.registers[DRAM_ADDR] = value & DRAM_MASK,
             PIF_READ => {
-                self.pif.execute();
+                self.pif.execute(self.save.as_mut());
                 let dram = self.si.registers[DRAM_ADDR] as usize;
                 for (offset, byte) in self.pif.ram.iter().enumerate() {
                     if let Some(target) = self.rdram.get_mut(dram + offset) {

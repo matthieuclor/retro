@@ -83,6 +83,10 @@ impl Header {
         match self.version >> 4 {
             1 => Some(SaveType::Eeprom4K),
             2 => Some(SaveType::Eeprom16K),
+            3 => Some(SaveType::Sram32K),
+            4 => Some(SaveType::Sram96K),
+            5 => Some(SaveType::Flash),
+            6 => Some(SaveType::Sram128K),
             _ => None,
         }
     }
@@ -242,8 +246,12 @@ mod tests {
         for (version, save) in [
             (0x10, Some(SaveType::Eeprom4K)),
             (0x21, Some(SaveType::Eeprom16K)),
+            (0x30, Some(SaveType::Sram32K)),
+            (0x40, Some(SaveType::Sram96K)),
+            (0x50, Some(SaveType::Flash)),
+            (0x60, Some(SaveType::Sram128K)),
             (0x00, None),
-            (0x30, None),
+            (0x70, None),
         ] {
             bytes[0x3F] = version;
             let rom = Rom::parse(&bytes).unwrap();

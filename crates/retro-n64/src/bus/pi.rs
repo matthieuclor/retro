@@ -1,4 +1,8 @@
-use super::{Bus, mi};
+use super::{
+    Bus,
+    map::{Target, decode},
+    mi,
+};
 
 const DRAM_ADDR: usize = 0;
 const CART_ADDR: usize = 1;
@@ -55,12 +59,17 @@ impl Bus {
         let length = ((length & LENGTH_MASK) + 2) & !1;
         let dram = self.pi.registers[DRAM_ADDR];
         let cart = self.pi.registers[CART_ADDR];
-        if to_rdram {
-            for offset in 0..length {
-                let byte = self.read_u8(cart.wrapping_add(offset));
+        for offset in 0..length {
+            let address = cart.wrapping_add(offset);
+            if to_rdram {
+                let byte = self.read_u8(address);
                 if let Some(target) = self.rdram.get_mut((dram + offset) as usize) {
                     *target = byte;
                 }
+            } else if let (Target::CartridgeSave(_), Some(&byte)) =
+                (decode(address), self.rdram.get((dram + offset) as usize))
+            {
+                self.write_u8(address, byte);
             }
         }
         self.pi.registers[CART_ADDR] = cart.wrapping_add(length);
@@ -73,7 +82,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use crate::{
-        RamSize,
+        RamSize, Save, SaveType,
         bus::{Bus, Interface, tests::test_rom},
     };
 
@@ -158,5 +167,70 @@ mod tests {
 
         assert_eq!(bus.read_u32(0x003F_FFFC), bus.read_u32(0x1000_1004));
         assert_eq!(bus.read_u32(PI), 0x0040_0008);
+    }
+
+    #[test]
+    fn copies_rdram_into_the_cartridge_sram_and_back() {
+        let mut bus = bus();
+        bus.set_save(Some(Save::new(SaveType::Sram32K)));
+        bus.write_u64(0x3000, 0x0102_0304_0506_0708);
+
+        bus.write_u32(PI, 0x3000);
+        bus.write_u32(PI + 4, 0x0800_0100);
+        bus.write_u32(PI + 0x08, 0x07);
+
+        assert_eq!(
+            &bus.save().unwrap().data()[0x100..0x108],
+            &[1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(bus.read_u32(0x0800_0104), 0x0506_0708);
+
+        bus.write_u32(PI, 0x4000);
+        bus.write_u32(PI + 4, 0x0800_0100);
+        bus.write_u32(PI + 0x0C, 0x07);
+
+        assert_eq!(bus.read_u64(0x4000), 0x0102_0304_0506_0708);
+    }
+
+    #[test]
+    fn programs_the_flash_from_a_dma_page() {
+        let mut bus = bus();
+        bus.set_save(Some(Save::new(SaveType::Flash)));
+        bus.write_u32(0x3000, 0xCAFE_F00D);
+
+        bus.write_u32(0x0801_0000, 0xB400_0000);
+        bus.write_u32(PI, 0x3000);
+        bus.write_u32(PI + 4, 0x0800_0000);
+        bus.write_u32(PI + 0x08, 0x7F);
+        bus.write_u32(0x0801_0000, 0xA500_0003);
+        bus.write_u32(0x0801_0000, 0xF000_0000);
+
+        assert_eq!(bus.read_u32(0x0800_0180), 0xCAFE_F00D);
+        bus.write_u32(0x0801_0000, 0xD200_0000);
+        assert_eq!(bus.read_u32(0x0800_0000), 0x0084_0084);
+    }
+
+    #[test]
+    fn reads_zero_and_ignores_writes_without_cartridge_save() {
+        let mut bus = bus();
+        bus.write_u32(0x3000, 0x1234_5678);
+
+        bus.write_u16(0x0800_0000, 0x1111);
+        bus.write_u32(PI, 0x3000);
+        bus.write_u32(PI + 4, 0x1000_0000);
+        bus.write_u32(PI + 0x08, 0x03);
+
+        assert_eq!(bus.read_u32(0x0800_0000), 0);
+        assert_eq!(bus.read_u32(0x1000_0000), 0x8037_1240);
+    }
+
+    #[test]
+    fn writes_sram_with_narrow_cpu_stores() {
+        let mut bus = bus();
+        bus.set_save(Some(Save::new(SaveType::Sram32K)));
+
+        bus.write_u16(0x0800_0002, 0xABCD);
+
+        assert_eq!(bus.read_u32(0x0800_0000), 0xFFFF_ABCD);
     }
 }

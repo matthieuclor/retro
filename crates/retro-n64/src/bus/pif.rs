@@ -24,7 +24,6 @@ pub struct Pif {
     configured: bool,
     booted: bool,
     ports: [Port; PORTS],
-    save: Option<Save>,
 }
 
 impl Default for Pif {
@@ -39,7 +38,6 @@ impl Default for Pif {
                 Port::default(),
                 Port::default(),
             ],
-            save: None,
         }
     }
 }
@@ -61,14 +59,6 @@ impl Pif {
         self.ports.get(port)?.pak.as_ref()
     }
 
-    pub fn save(&self) -> Option<&Save> {
-        self.save.as_ref()
-    }
-
-    pub fn set_save(&mut self, save: Option<Save>) {
-        self.save = save;
-    }
-
     pub fn written(&mut self, offset: usize, length: usize) {
         if offset + length <= COMMAND {
             return;
@@ -82,7 +72,7 @@ impl Pif {
         }
     }
 
-    pub fn execute(&mut self) {
+    pub fn execute(&mut self, mut save: Option<&mut Save>) {
         if !self.configured {
             return;
         }
@@ -106,7 +96,7 @@ impl Pif {
                     }
                     if transmit & (SKIP | RESET) == 0 {
                         let request = self.ram[send..receive].to_vec();
-                        let response = self.device(channel, &request);
+                        let response = self.device(channel, &request, save.as_deref_mut());
                         self.ram[header] |= reply(&mut self.ram[receive..end], response);
                     }
                     index = end;
@@ -116,10 +106,18 @@ impl Pif {
         }
     }
 
-    fn device(&mut self, channel: usize, request: &[u8]) -> Option<Option<Vec<u8>>> {
+    fn device(
+        &mut self,
+        channel: usize,
+        request: &[u8],
+        save: Option<&mut Save>,
+    ) -> Option<Option<Vec<u8>>> {
         match self.ports.get_mut(channel) {
             Some(port) => port.respond(request),
-            None => Some(self.save.as_mut()?.respond(request)),
+            None => {
+                let save = save.filter(|save| save.kind().eeprom())?;
+                Some(save.respond(request))
+            }
         }
     }
 }
@@ -162,14 +160,14 @@ mod tests {
                 y: -5,
             }),
         );
-        pif.execute();
+        pif.execute(None);
         assert_eq!(
             &pif.ram[..9],
             &[0xFF, 0x01, 0x04, 0x01, 0x80, 0x00, 5, 0xFB, 0xFE]
         );
 
         pif.set_controller(0, Some(Controller::default()));
-        pif.execute();
+        pif.execute(None);
         assert_eq!(&pif.ram[4..8], &[0, 0, 0, 0]);
     }
 
@@ -182,7 +180,7 @@ mod tests {
         pif.set_controller(1, Some(Controller::default()));
         pif.set_controller(4, Some(Controller::default()));
 
-        pif.execute();
+        pif.execute(None);
 
         assert_eq!(&pif.ram[..6], &[0x01, 0x03, 0x00, 0x05, 0x00, 0x02]);
         assert_eq!(&pif.ram[6..12], &[0x01, 0x03, 0x00, 0x05, 0x00, 0x02]);
@@ -194,12 +192,12 @@ mod tests {
     fn flags_timeouts_for_short_or_unknown_replies() {
         let mut pif = configured(&[0x01, 0x05, 0x00, 0, 0, 0, 0, 0, 0xFE]);
 
-        pif.execute();
+        pif.execute(None);
 
         assert_eq!(&pif.ram[..8], &[0x01, 0x45, 0x00, 0x05, 0x00, 0x02, 0, 0]);
 
         let mut pif = configured(&[0x01, 0x01, 0x07, 0x00, 0xFE]);
-        pif.execute();
+        pif.execute(None);
         assert_eq!(&pif.ram[..5], &[0x01, 0x41, 0x07, 0x00, 0xFE]);
     }
 
@@ -207,7 +205,7 @@ mod tests {
     fn truncates_replies_longer_than_requested() {
         let mut pif = configured(&[0x01, 0x02, 0x01, 0, 0, 0xFE]);
 
-        pif.execute();
+        pif.execute(None);
 
         assert_eq!(&pif.ram[..6], &[0x01, 0x02, 0x01, 0, 0, 0xFE]);
     }
@@ -217,7 +215,7 @@ mod tests {
         let mut pif = configured(&[0x81, 0x03, 0x00, 7, 7, 7, 0x41, 0x03, 0x00, 7, 7, 7, 0xFD]);
         pif.set_controller(1, Some(Controller::default()));
 
-        pif.execute();
+        pif.execute(None);
 
         assert_eq!(
             &pif.ram[..12],
@@ -231,13 +229,13 @@ mod tests {
         frame[60] = 0x01;
         frame[61] = 0x04;
         let mut pif = configured(&frame);
-        pif.execute();
+        pif.execute(None);
         assert_eq!(&pif.ram[60..COMMAND], &[0x01, 0x04, 0xFF]);
 
         let mut frame = [0xFF; COMMAND];
         frame[62] = 0x01;
         let mut pif = configured(&frame);
-        pif.execute();
+        pif.execute(None);
         assert_eq!(pif.ram[62], 0x01);
     }
 
@@ -246,7 +244,7 @@ mod tests {
         let mut pif = configured(&[0x01, 0x03, 0x00, 0, 0, 0, 0xFE]);
         pif.ram[COMMAND] = 0x02;
         pif.written(0x3C, 4);
-        pif.execute();
+        pif.execute(None);
         assert_eq!(&pif.ram[3..6], &[0, 0, 0]);
 
         pif.ram[0x10] = 0xAA;
@@ -273,12 +271,13 @@ mod tests {
         ]);
         let mut save = Save::new(SaveType::Eeprom4K);
         save.load(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        pif.set_save(Some(save.clone()));
 
-        pif.execute();
-
+        pif.execute(Some(&mut save));
         assert_eq!(&pif.ram[8..16], &[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(pif.save(), Some(&save));
+
+        pif.ram[5] = 0x08;
+        pif.execute(Some(&mut Save::new(SaveType::Sram32K)));
+        assert_eq!(pif.ram[5], 0x88);
     }
 
     #[test]

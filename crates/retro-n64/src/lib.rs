@@ -3,6 +3,7 @@ mod bus;
 mod console;
 mod controller;
 mod cpu;
+mod flash;
 mod pak;
 mod rdp;
 mod rom;
