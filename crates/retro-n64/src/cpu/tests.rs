@@ -5,6 +5,10 @@ use super::{
     },
     *,
 };
+use super::{
+    cop0::{CONTEXT, ENTRY_HI, ENTRY_LO0, ENTRY_LO1, INDEX},
+    tlb::Entry,
+};
 use crate::{RamSize, bus::tests::test_rom};
 
 pub(super) const PROGRAM: u32 = 0x8000_1000;
@@ -59,7 +63,7 @@ impl Machine {
 
     pub(super) fn run(mut self, steps: usize) -> Self {
         for _ in 0..steps {
-            self.cpu.step(&mut self.bus).unwrap();
+            self.cpu.step(&mut self.bus);
         }
         self
     }
@@ -535,21 +539,95 @@ fn returns_from_exceptions_and_errors() {
     assert_eq!(error.cpu.cop0.read(STATUS), STATUS_EXL);
 }
 
+const TLBR: u32 = 0x4200_0001;
+const TLBWI: u32 = 0x4200_0002;
+const TLBWR: u32 = 0x4200_0006;
+const TLBP: u32 = 0x4200_0008;
+
 #[test]
-fn stops_on_instructions_not_implemented_yet() {
-    for instruction in [cop0(0x10, 0, 0) | 0x02, cop0(0x1F, 0, 0) | 0x08] {
-        let mut machine = Machine::new(&[instruction]);
+fn writes_reads_and_probes_tlb_entries() {
+    let mut machine = Machine::new(&[
+        cop0(0x04, 1, 0),
+        cop0(0x04, 2, 10),
+        cop0(0x04, 3, 2),
+        cop0(0x04, 0, 3),
+        cop0(0x04, 0, 5),
+        TLBWI,
+        immediate(0x23, 4, 5, 0x10),
+        cop0(0x04, 0, 0),
+        TLBP,
+        cop0(0x04, 0, 10),
+        TLBR,
+        cop0(0x04, 6, 10),
+        TLBP,
+        0x4200_0003,
+    ])
+    .with(&[
+        (1, 3),
+        (2, 0x0040_0005),
+        (3, 0x86),
+        (4, 0x0040_0000),
+        (6, 0x0080_0005),
+    ]);
+    machine.bus.write_u32(0x2010, 0x1234_5678);
 
-        let stop = machine.cpu.step(&mut machine.bus).unwrap_err();
+    let machine = machine.run(7);
+    assert_eq!(machine.cpu.gpr(5), 0x1234_5678);
 
-        assert_eq!(
-            stop,
-            Unimplemented {
-                pc: 0xFFFF_FFFF_8000_1000,
-                instruction: Instruction(instruction)
-            }
+    let machine = machine.run(4);
+    assert_eq!(machine.cpu.cop0.read(INDEX), 3);
+    assert_eq!(machine.cpu.cop0.read(ENTRY_HI), 0x0040_0005);
+    assert_eq!(machine.cpu.cop0.read(ENTRY_LO0), 0x86);
+    assert_eq!(machine.cpu.cop0.read(ENTRY_LO1), 0);
+
+    let machine = machine.run(3);
+    assert_eq!(machine.cpu.cop0.read(INDEX), 0x8000_0003);
+    assert_eq!(machine.cpu.pc(), 0xFFFF_FFFF_8000_1038);
+}
+
+#[test]
+fn writes_the_entry_chosen_by_random() {
+    let mut machine = Machine::new(&[cop0(0x04, 1, 10), TLBWR]).with(&[(1, 0x0000_6000)]);
+    machine.cpu.cop0.write(ENTRY_LO0, 0x86);
+
+    let machine = machine.run(2);
+
+    assert_eq!(machine.cpu.tlb.read(29).entry_hi, 0x6000);
+    assert_eq!(machine.cpu.tlb.read(29).entry_lo0, 0x86);
+}
+
+#[test]
+fn raises_tlb_exceptions_with_the_failed_page() {
+    for (instruction, address, code, vector) in [
+        (immediate(0x23, 1, 3, 0), 0x0040_1000, 2, VECTOR),
+        (immediate(0x2B, 1, 3, 0), 0x0040_0FFC, 1, VECTOR),
+        (
+            immediate(0x23, 1, 3, 0),
+            0x7FFF_E000,
+            2,
+            0xFFFF_FFFF_8000_0000,
+        ),
+    ] {
+        let mut machine = Machine::new(&[instruction]).with(&[(1, address), (3, 0xDEAD)]);
+        machine.cpu.cop0.write(ENTRY_HI, 0x07);
+        machine.cpu.tlb.write(
+            0,
+            Entry {
+                page_mask: 0,
+                entry_hi: 0x0040_0007,
+                entry_lo0: 0x82,
+                entry_lo1: 0x80,
+            },
         );
-        assert_eq!(machine.cpu.pc(), 0xFFFF_FFFF_8000_1000);
+
+        let machine = machine.run(1);
+
+        assert_eq!(machine.cause_code(), code, "{address:#X}");
+        assert_eq!(machine.cpu.pc(), vector);
+        assert_eq!(machine.cpu.gpr(3), 0xDEAD);
+        assert_eq!(machine.cpu.cop0.read(BAD_VADDR), address);
+        assert_eq!(machine.cpu.cop0.read(ENTRY_HI), address & !0x1FFF | 0x07);
+        assert_eq!(machine.cpu.cop0.read(CONTEXT), (address >> 13) << 4);
     }
 }
 
@@ -570,7 +648,7 @@ fn takes_the_timer_interrupt() {
 fn reports_coprocessor_unusable_codes() {
     let mut cpu = Cpu::boot(PROGRAM);
 
-    cpu.raise(Exception::CoprocessorUnusable(1), None, cpu.pc(), false);
+    cpu.raise(Exception::CoprocessorUnusable(1).into(), cpu.pc(), false);
 
     assert_eq!((cpu.cop0.read(CAUSE) >> 28) & 3, 1);
     assert_eq!((cpu.cop0.read(CAUSE) >> 2) & 0x1F, 11);

@@ -3,13 +3,16 @@ mod exception;
 mod execute;
 mod fpu;
 mod instruction;
+mod tlb;
 
 pub use exception::Exception;
 pub use instruction::Instruction;
 
 use cop0::{
-    BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, Cop0, EPC, STATUS, STATUS_BEV, STATUS_EXL,
+    BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, Cop0, ENTRY_HI, EPC, STATUS, STATUS_BEV,
+    STATUS_EXL,
 };
+use tlb::Tlb;
 
 use crate::{Bus, physical_address};
 
@@ -19,20 +22,17 @@ const VECTOR_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const BOOTSTRAP_VECTOR_BASE: u64 = 0xFFFF_FFFF_BFC0_0200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unimplemented {
-    pub pc: u64,
-    pub instruction: Instruction,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fault {
-    Exception(Exception, Option<u64>),
-    Unimplemented,
+struct Fault {
+    exception: Exception,
+    bad_address: Option<u64>,
 }
 
 impl From<Exception> for Fault {
     fn from(exception: Exception) -> Self {
-        Self::Exception(exception, None)
+        Self {
+            exception,
+            bad_address: None,
+        }
     }
 }
 
@@ -46,6 +46,7 @@ pub struct Cpu {
     delay_slot: bool,
     ll_bit: bool,
     cop0: Cop0,
+    tlb: Tlb,
     fpu: fpu::Registers,
 }
 
@@ -63,6 +64,7 @@ impl Cpu {
             delay_slot: false,
             ll_bit: false,
             cop0: Cop0::boot(),
+            tlb: Tlb::default(),
             fpu: fpu::Registers::default(),
         }
     }
@@ -85,26 +87,25 @@ impl Cpu {
         self.cop0.set(CAUSE, cause);
     }
 
-    pub fn step(&mut self, bus: &mut Bus) -> Result<(), Unimplemented> {
+    pub fn step(&mut self, bus: &mut Bus) {
         let pc = self.pc;
         let in_delay_slot = self.delay_slot;
         self.delay_slot = false;
         self.cop0.tick();
         if self.cop0.interrupt_pending() {
-            self.raise(Exception::Interrupt, None, pc, in_delay_slot);
-            return Ok(());
+            self.raise(Exception::Interrupt.into(), pc, in_delay_slot);
+            return;
         }
         let instruction = match self.fetch(bus, pc) {
             Ok(instruction) => instruction,
-            Err(fault) => return self.handle(fault, pc, in_delay_slot, Instruction(0)),
+            Err(fault) => return self.raise(fault, pc, in_delay_slot),
         };
         self.pc = self.next_pc;
         self.next_pc = self.pc.wrapping_add(4);
         let result = self.execute(bus, instruction);
         self.gpr[0] = 0;
-        match result {
-            Ok(()) => Ok(()),
-            Err(fault) => self.handle(fault, pc, in_delay_slot, instruction),
+        if let Err(fault) = result {
+            self.raise(fault, pc, in_delay_slot);
         }
     }
 
@@ -113,32 +114,18 @@ impl Cpu {
         Ok(Instruction(bus.read_u32(address)))
     }
 
-    fn handle(
-        &mut self,
-        fault: Fault,
-        pc: u64,
-        in_delay_slot: bool,
-        instruction: Instruction,
-    ) -> Result<(), Unimplemented> {
-        match fault {
-            Fault::Exception(exception, bad_address) => {
-                self.raise(exception, bad_address, pc, in_delay_slot);
-                Ok(())
-            }
-            Fault::Unimplemented => {
-                self.pc = pc;
-                self.next_pc = pc.wrapping_add(4);
-                self.delay_slot = in_delay_slot;
-                Err(Unimplemented { pc, instruction })
-            }
-        }
-    }
-
-    fn raise(&mut self, exception: Exception, bad_address: Option<u64>, pc: u64, delay: bool) {
+    fn raise(&mut self, fault: Fault, pc: u64, delay: bool) {
+        let Fault {
+            exception,
+            bad_address,
+        } = fault;
         let status = self.cop0.read(STATUS);
         let exception_level = status & STATUS_EXL != 0;
         if let Some(address) = bad_address {
             self.cop0.set(BAD_VADDR, address);
+            if exception.translation() {
+                self.cop0.record_translation_fault(address);
+            }
         }
         let coprocessor = match exception {
             Exception::CoprocessorUnusable(unit) => unit,
@@ -167,16 +154,20 @@ impl Cpu {
     }
 
     fn physical(&self, address: u64, alignment: u64, store: bool) -> Result<u32, Fault> {
+        let fault = |exception| Fault {
+            exception,
+            bad_address: Some(address),
+        };
         if !address.is_multiple_of(alignment) || address != sign_extend_word(address) {
-            return Err(Fault::Exception(
-                Exception::AddressError { store },
-                Some(address),
-            ));
+            return Err(fault(Exception::AddressError { store }));
         }
-        physical_address(address as u32).ok_or(Fault::Exception(
-            Exception::TlbMiss { store },
-            Some(address),
-        ))
+        match physical_address(address as u32) {
+            Some(physical) => Ok(physical),
+            None => self
+                .tlb
+                .translate(address, self.cop0.read(ENTRY_HI), store)
+                .map_err(fault),
+        }
     }
 }
 

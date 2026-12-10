@@ -10,14 +10,12 @@ const SAMPLE_SCALE: f32 = 32768.0;
 pub enum Status {
     Running = 0,
     Empty = 1,
-    Halted = 2,
 }
 
 #[derive(Debug, Default)]
 pub struct Emulator {
     rom: Vec<u8>,
     console: Option<Console>,
-    halted: Option<u64>,
     frame: Option<Frame>,
     audio: Vec<f32>,
 }
@@ -30,7 +28,6 @@ impl Emulator {
     }
 
     pub fn load(&mut self) -> bool {
-        self.halted = None;
         self.frame = None;
         self.audio.clear();
         self.console = Rom::parse(&self.rom)
@@ -52,10 +49,7 @@ impl Emulator {
         let Some(console) = self.console.as_mut() else {
             return Status::Empty;
         };
-        if self.halted.is_some() {
-            return Status::Halted;
-        }
-        let result = console.run_frame();
+        console.run_frame();
         self.frame = console.frame();
         let played = console.drain_audio();
         self.audio.clear();
@@ -63,17 +57,7 @@ impl Emulator {
             .extend(played.iter().map(|[left, _]| sample(*left)));
         self.audio
             .extend(played.iter().map(|[_, right]| sample(*right)));
-        match result {
-            Ok(()) => Status::Running,
-            Err(stop) => {
-                self.halted = Some(stop.pc);
-                Status::Halted
-            }
-        }
-    }
-
-    pub fn halted_at(&self) -> Option<u64> {
-        self.halted
+        Status::Running
     }
 
     pub fn frame(&self) -> Option<&Frame> {
@@ -168,17 +152,6 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1, 1));
         assert_eq!(emulator.audio_rate(), 48_681_818 / 9);
         assert_eq!(emulator.audio(), [0.0; 4]);
-        assert_eq!(emulator.halted_at(), None);
-    }
-
-    #[test]
-    fn halts_on_an_unimplemented_instruction() {
-        let mut emulator = loaded(&[0x4200_0002]);
-
-        assert_eq!(emulator.run_frame(), Status::Halted);
-        assert_eq!(emulator.run_frame(), Status::Halted);
-        assert_eq!(emulator.halted_at(), Some(0xFFFF_FFFF_8000_0400));
-        assert_eq!(emulator.frame(), None);
     }
 
     #[test]

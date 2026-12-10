@@ -3,8 +3,6 @@ const FIELD_RATE = 60 / 1.001;
 const MAX_FIELDS = 3;
 const AUDIO_LEAD = 0.05;
 const AUDIO_LATENCY = 0.3;
-const RUNNING = 0;
-const HALTED = 2;
 
 const BUTTONS = {
   KeyX: 0, KeyC: 2, KeyQ: 4, KeyE: 5, KeyZ: 6, Enter: 9,
@@ -64,17 +62,12 @@ function tick(now) {
   due = Math.min(due + ((now - last) / 1000) * FIELD_RATE, MAX_FIELDS);
   last = now;
   sendInput();
-  let result = RUNNING;
-  while (due >= 1 && result === RUNNING) {
+  while (due >= 1) {
     due -= 1;
-    result = wasm.retro_run_frame(handle);
+    wasm.retro_run_frame(handle);
     playSound();
   }
   draw();
-  if (result === HALTED) {
-    const pc = wasm.retro_halted_at(handle) >>> 0;
-    status.textContent = `Stopped on an unimplemented instruction at ${pc.toString(16).toUpperCase().padStart(8, "0")}`;
-  }
   requestAnimationFrame(tick);
 }
 

@@ -1,7 +1,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exception {
     Interrupt,
+    TlbModification,
     TlbMiss { store: bool },
+    TlbInvalid { store: bool },
     AddressError { store: bool },
     Syscall,
     Breakpoint,
@@ -16,7 +18,8 @@ impl Exception {
     pub fn code(self) -> u64 {
         match self {
             Self::Interrupt => 0,
-            Self::TlbMiss { store } => 2 + u64::from(store),
+            Self::TlbModification => 1,
+            Self::TlbMiss { store } | Self::TlbInvalid { store } => 2 + u64::from(store),
             Self::AddressError { store } => 4 + u64::from(store),
             Self::Syscall => 8,
             Self::Breakpoint => 9,
@@ -26,6 +29,13 @@ impl Exception {
             Self::Trap => 13,
             Self::FloatingPoint => 15,
         }
+    }
+
+    pub fn translation(self) -> bool {
+        matches!(
+            self,
+            Self::TlbMiss { .. } | Self::TlbInvalid { .. } | Self::TlbModification
+        )
     }
 
     pub fn vector_offset(self, exception_level: bool) -> u64 {
@@ -46,6 +56,9 @@ mod tests {
             (Exception::Interrupt, 0),
             (Exception::TlbMiss { store: false }, 2),
             (Exception::TlbMiss { store: true }, 3),
+            (Exception::TlbModification, 1),
+            (Exception::TlbInvalid { store: false }, 2),
+            (Exception::TlbInvalid { store: true }, 3),
             (Exception::AddressError { store: false }, 4),
             (Exception::AddressError { store: true }, 5),
             (Exception::Syscall, 8),
@@ -68,5 +81,9 @@ mod tests {
             0x180
         );
         assert_eq!(Exception::Syscall.vector_offset(false), 0x180);
+        assert_eq!(
+            Exception::TlbInvalid { store: false }.vector_offset(false),
+            0x180
+        );
     }
 }

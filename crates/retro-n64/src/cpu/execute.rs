@@ -1,7 +1,11 @@
 use super::{
     Cpu, Exception, Fault, Instruction,
-    cop0::{EPC, ERROR_EPC, LLADDR, STATUS, STATUS_ERL, STATUS_EXL},
+    cop0::{
+        ENTRY_HI, ENTRY_LO0, ENTRY_LO1, EPC, ERROR_EPC, INDEX, INDEX_PROBE_FAILURE, LLADDR,
+        PAGE_MASK, RANDOM, STATUS, STATUS_ERL, STATUS_EXL,
+    },
     sign_extend_word,
+    tlb::Entry,
 };
 use crate::Bus;
 
@@ -300,13 +304,45 @@ impl Cpu {
                 self.cop0.write(i.rd(), self.gpr[i.rt()]);
                 Ok(())
             }
-            0x10..=0x1F if i.funct() == 0x18 => {
-                self.return_from_exception();
+            0x10..=0x1F => {
+                match i.funct() {
+                    0x01 => self.tlb_read(),
+                    0x02 => self.tlb_write(self.cop0.read(INDEX)),
+                    0x06 => self.tlb_write(self.cop0.read(RANDOM)),
+                    0x08 => self.tlb_probe(),
+                    0x18 => self.return_from_exception(),
+                    _ => {}
+                }
                 Ok(())
             }
-            0x10..=0x1F => Err(Fault::Unimplemented),
             _ => Err(Exception::ReservedInstruction.into()),
         }
+    }
+
+    fn tlb_read(&mut self) {
+        let entry = self.tlb.read(self.cop0.read(INDEX));
+        self.cop0.set(PAGE_MASK, entry.page_mask);
+        self.cop0.set(ENTRY_HI, entry.entry_hi);
+        self.cop0.set(ENTRY_LO0, entry.entry_lo0);
+        self.cop0.set(ENTRY_LO1, entry.entry_lo1);
+    }
+
+    fn tlb_write(&mut self, index: u64) {
+        let entry = Entry {
+            page_mask: self.cop0.read(PAGE_MASK),
+            entry_hi: self.cop0.read(ENTRY_HI),
+            entry_lo0: self.cop0.read(ENTRY_LO0),
+            entry_lo1: self.cop0.read(ENTRY_LO1),
+        };
+        self.tlb.write(index, entry);
+    }
+
+    fn tlb_probe(&mut self) {
+        let index = match self.tlb.probe(self.cop0.read(ENTRY_HI)) {
+            Some(index) => index as u64,
+            None => INDEX_PROBE_FAILURE | self.cop0.read(INDEX) & !INDEX_PROBE_FAILURE,
+        };
+        self.cop0.set(INDEX, index);
     }
 
     fn return_from_exception(&mut self) {
@@ -484,7 +520,7 @@ impl Cpu {
 }
 
 fn overflow<T>(value: Option<T>) -> Result<T, Fault> {
-    value.ok_or(Fault::Exception(Exception::Overflow, None))
+    value.ok_or(Exception::Overflow.into())
 }
 
 fn trap(condition: bool) -> Result<(), Fault> {

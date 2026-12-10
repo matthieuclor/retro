@@ -38,11 +38,6 @@ pub extern "C" fn retro_run_frame(handle: *mut Emulator) -> Status {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn retro_halted_at(handle: *mut Emulator) -> u32 {
-    emulator(handle).halted_at().unwrap_or_default() as u32
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn retro_frame(handle: *mut Emulator) -> *const u8 {
     emulator(handle)
         .frame()

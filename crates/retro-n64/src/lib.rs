@@ -15,7 +15,7 @@ pub use address::physical_address;
 pub use bus::{Bus, Interface, RamSize};
 pub use console::Console;
 pub use controller::Controller;
-pub use cpu::{Cpu, Exception, Instruction, Unimplemented};
+pub use cpu::{Cpu, Exception, Instruction};
 pub use frame::Frame;
 pub use pak::{ControllerPak, PAK_BYTES};
 pub use rdp::Rdp;
