@@ -49,6 +49,14 @@ impl Console {
         self.bus.set_save(save);
     }
 
+    pub fn audio_rate(&self) -> u32 {
+        self.bus.audio_rate()
+    }
+
+    pub fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+        self.bus.drain_audio()
+    }
+
     pub fn step(&mut self) -> Result<(), Unimplemented> {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         let result = self.cpu.step(&mut self.bus);
@@ -159,6 +167,21 @@ mod tests {
         );
         assert_eq!(console.bus().pak(0), None);
         assert_eq!(console.bus().pak(9), None);
+    }
+
+    #[test]
+    fn hands_the_played_audio_to_the_frontend() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0010_0000, 0x0102_0304);
+        console.bus.write_u32(0x0450_0010, 1103);
+        console.bus.write_u32(0x0450_0008, 1);
+        console.bus.write_u32(0x0450_0000, 0x0010_0000);
+        console.bus.write_u32(0x0450_0004, 8);
+
+        console.run(2200).unwrap();
+
+        assert_eq!(console.audio_rate(), 44_095);
+        assert_eq!(console.drain_audio(), vec![[0x0102, 0x0304]]);
     }
 
     #[test]

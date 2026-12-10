@@ -1,3 +1,4 @@
+mod ai;
 mod boot;
 mod dp;
 mod map;
@@ -11,6 +12,7 @@ mod vi;
 
 pub use map::Interface;
 
+use ai::Ai;
 use dp::Dp;
 use map::{Target, decode};
 use mi::Mi;
@@ -41,7 +43,6 @@ impl RamSize {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Registers {
-    ai: [u32; 8],
     ri: [u32; 8],
 }
 
@@ -54,6 +55,7 @@ pub struct Bus {
     save: Option<Save>,
     cartridge: Vec<u8>,
     registers: Registers,
+    ai: Ai,
     mi: Mi,
     vi: Vi,
     pi: Pi,
@@ -73,6 +75,7 @@ impl Bus {
             save: None,
             cartridge: rom.data().to_vec(),
             registers: Registers::default(),
+            ai: Ai::default(),
             mi: Mi::default(),
             vi: Vi::default(),
             pi: Pi::default(),
@@ -122,7 +125,7 @@ impl Bus {
             Interface::Pi => self.read_pi(index),
             Interface::Sp => self.read_sp(index),
             Interface::Dp => self.read_dp(index),
-            Interface::Ai => self.registers.ai[index],
+            Interface::Ai => self.read_ai(index),
             Interface::Ri => self.registers.ri[index],
             Interface::Si => self.read_si(index),
         }
@@ -132,6 +135,7 @@ impl Bus {
         if self.vi.tick(cycles) {
             self.mi.raise(mi::VI);
         }
+        self.ai_tick(cycles);
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
@@ -169,7 +173,7 @@ impl Bus {
             Interface::Pi => self.write_pi(index, value),
             Interface::Sp => self.write_sp(index, value),
             Interface::Dp => self.write_dp(index, value),
-            Interface::Ai => self.registers.ai[index] = value,
+            Interface::Ai => self.write_ai(index, value),
             Interface::Ri => self.registers.ri[index] = value,
             Interface::Si => self.write_si(index, value),
         }
@@ -327,14 +331,14 @@ pub(crate) mod tests {
 
         bus.write_u32(0x0480_000C, 0x0000_00AA);
         bus.write_u8(0x0440_0002, 0x12);
-        bus.write_u16(0x0450_0006, 0x3456);
+        bus.write_u16(0x0470_0006, 0x3456);
         bus.write_u64(0x0470_0000, 0x1122_3344_5566_7788);
 
         assert_eq!(bus.register(Interface::Si, 3), 0x0000_00AA);
         assert_eq!(bus.read_u32(0x0480_004C), 0x0000_00AA);
         assert_eq!(bus.read_u8(0x0480_000F), 0xAA);
         assert_eq!(bus.register(Interface::Vi, 0), 0x0000_1200);
-        assert_eq!(bus.register(Interface::Ai, 1), 0x0000_3456);
+        assert_eq!(bus.register(Interface::Ri, 1), 0x0000_3456);
         assert_eq!(bus.register(Interface::Ri, 0), 0x1122_3344);
         assert_eq!(bus.read_u64(0x0480_000C), 0);
     }
@@ -369,7 +373,7 @@ pub(crate) mod tests {
                 Interface::Si,
             ]
             .map(|interface| bus.register(interface, 0)),
-            [8, 16, 24, 32, 40, 48, 56]
+            [8, 16, 24, 0, 40, 48, 56]
         );
     }
 

@@ -1,5 +1,6 @@
 pub const SP: u32 = 1;
 pub const SI: u32 = 1 << 1;
+pub const AI: u32 = 1 << 2;
 pub const VI: u32 = 1 << 3;
 pub const PI: u32 = 1 << 4;
 pub const DP: u32 = 1 << 5;

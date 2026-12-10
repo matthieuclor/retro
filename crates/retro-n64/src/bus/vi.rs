@@ -4,8 +4,8 @@ const V_CURRENT: usize = 4;
 const V_TOTAL: usize = 6;
 const H_TOTAL: usize = 7;
 
-const CPU_HZ: u64 = 93_750_000;
-const VI_HZ: u64 = 48_681_818;
+pub const CPU_HZ: u64 = 93_750_000;
+pub const VI_HZ: u64 = 48_681_818;
 const DEFAULT_H_TOTAL: u64 = 3093;
 const DEFAULT_V_TOTAL: u32 = 0x20D;
 const TYPE: u32 = 0b11;
