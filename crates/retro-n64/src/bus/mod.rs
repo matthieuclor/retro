@@ -176,10 +176,12 @@ impl Bus {
             self.mi.raise(mi::VI);
         }
         self.ai_tick(cycles);
+        self.pi_tick(cycles);
         self.next_event = self
             .vi
             .cycles_to_next_line()
-            .min(self.ai_cycles_to_next_frame());
+            .min(self.ai_cycles_to_next_frame())
+            .min(self.pi_cycles_to_completion());
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {

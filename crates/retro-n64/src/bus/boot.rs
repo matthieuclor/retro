@@ -33,6 +33,9 @@ impl Bus {
             VideoStandard::Mpal => (2, MPAL_CLOCK),
         };
         self.vi.set_clock(clock);
+        let mut word = [0; 4];
+        word.copy_from_slice(&self.cartridge[..4]);
+        self.pi.set_domain_1(word);
         self.write_u32(TV_TYPE_ADDRESS, tv_type);
         self.write_u32(ROM_TYPE_ADDRESS, CARTRIDGE);
         self.write_u32(ROM_BASE_ADDRESS, CARTRIDGE_BASE);

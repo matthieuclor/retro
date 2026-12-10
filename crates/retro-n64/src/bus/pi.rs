@@ -15,13 +15,52 @@ const CART_MASK: u32 = 0xFFFF_FFFE;
 const LENGTH_MASK: u32 = 0x00FF_FFFF;
 const LENGTH_READBACK: u32 = 0x7F;
 const STATUS_INTERRUPT: u32 = 1 << 3;
+const STATUS_BUSY: u32 = 0b11;
 const CLEAR_INTERRUPT: u32 = 1 << 1;
+const RESET: u32 = 1;
 const DOMAIN_MASK: u32 = 0xFF;
+const DOMAIN_1: usize = 5;
+const DOMAIN_2: usize = 9;
+const LATENCY: usize = 0;
+const PULSE: usize = 1;
+const PAGE: usize = 2;
+const RELEASE: usize = 3;
+const PAGE_MASK: u32 = 0xF;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pi {
     registers: [u32; 16],
     interrupt: bool,
+    remaining: u64,
+}
+
+impl Pi {
+    pub(super) fn set_domain_1(&mut self, header: [u8; 4]) {
+        let [_, page, pulse, latency] = header;
+        let base = DOMAIN_1;
+        self.registers[base + LATENCY] = u32::from(latency);
+        self.registers[base + PULSE] = u32::from(pulse);
+        self.registers[base + PAGE] = u32::from(page) & PAGE_MASK;
+        self.registers[base + RELEASE] = u32::from(page >> 4);
+    }
+
+    fn duration(&self, cart: u32, length: u32) -> u64 {
+        let domain = match cart >> 24 {
+            0x05 | 0x08..=0x0F => DOMAIN_2,
+            _ => DOMAIN_1,
+        };
+        let setting = |index: usize| u64::from(self.registers[domain + index]);
+        let page = 1u64 << ((setting(PAGE) & u64::from(PAGE_MASK)) + 2);
+        let half_word = setting(PULSE) + setting(RELEASE) + 2;
+        let (mut address, end) = (u64::from(cart), u64::from(cart) + u64::from(length));
+        let mut cycles = 0;
+        while address < end {
+            let next = ((address / page + 1) * page).min(end);
+            cycles += setting(LATENCY) + 1 + (next - address).div_ceil(2) * half_word;
+            address = next;
+        }
+        cycles * 3 / 2
+    }
 }
 
 impl Bus {
@@ -29,11 +68,17 @@ impl Bus {
         match index {
             RD_LEN | WR_LEN => LENGTH_READBACK,
             STATUS => {
-                if self.pi.interrupt {
+                let interrupt = if self.pi.interrupt {
                     STATUS_INTERRUPT
                 } else {
                     0
-                }
+                };
+                let busy = if self.pi.remaining > 0 {
+                    STATUS_BUSY
+                } else {
+                    0
+                };
+                interrupt | busy
             }
             _ => self.pi.registers[index],
         }
@@ -46,6 +91,9 @@ impl Bus {
             RD_LEN => self.pi_dma(value, false),
             WR_LEN => self.pi_dma(value, true),
             STATUS => {
+                if value & RESET != 0 {
+                    self.pi.remaining = 0;
+                }
                 if value & CLEAR_INTERRUPT != 0 {
                     self.pi.interrupt = false;
                     self.mi.clear(mi::PI);
@@ -75,8 +123,27 @@ impl Bus {
         }
         self.pi.registers[CART_ADDR] = cart.wrapping_add(length);
         self.pi.registers[DRAM_ADDR] = (dram + length + 7) & !7 & DRAM_MASK;
-        self.pi.interrupt = true;
-        self.mi.raise(mi::PI);
+        self.sync();
+        self.pi.remaining = self.pi.duration(cart, length);
+        self.next_event = self.next_event.min(self.pi.remaining);
+    }
+
+    pub(super) fn pi_tick(&mut self, cycles: u64) {
+        if self.pi.remaining == 0 {
+            return;
+        }
+        self.pi.remaining = self.pi.remaining.saturating_sub(cycles);
+        if self.pi.remaining == 0 {
+            self.pi.interrupt = true;
+            self.mi.raise(mi::PI);
+        }
+    }
+
+    pub(super) fn pi_cycles_to_completion(&self) -> u64 {
+        match self.pi.remaining {
+            0 => u64::MAX,
+            remaining => remaining,
+        }
     }
 }
 
@@ -132,6 +199,12 @@ mod tests {
 
         bus.write_u32(PI + 0x08, 0x0F);
 
+        assert_eq!(bus.read_u32(PI + 0x10), 0b11);
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+        assert_eq!(bus.cycles_to_next_event(), 30);
+        bus.tick(29);
+        assert_eq!(bus.read_u32(PI + 0x10), 0b11);
+        bus.tick(1);
         assert_eq!(bus.read_u32(PI + 0x10), 1 << 3);
         assert_eq!(bus.register(Interface::Mi, 2), 1 << 4);
         assert_eq!(bus.read_u32(PI + 0x08), 0x7F);
@@ -141,6 +214,51 @@ mod tests {
         assert_eq!(bus.read_u32(PI + 0x10), 1 << 3);
 
         bus.write_u32(PI + 0x10, 1 << 1);
+        assert_eq!(bus.read_u32(PI + 0x10), 0);
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+    }
+
+    #[test]
+    fn times_transfers_with_the_domain_settings_of_the_header() {
+        let rom = test_rom();
+        let mut bus = Bus::new(&rom, RamSize::Base);
+        bus.boot(&rom.header);
+
+        let settings = [0x14, 0x18, 0x1C, 0x20].map(|offset| bus.read_u32(PI + offset));
+        bus.write_u32(PI + 4, 0x1000_1000);
+        bus.write_u32(PI + 0x0C, 0x0F);
+        let page = bus.cycles_to_next_event();
+        bus.tick(page);
+        bus.write_u32(PI + 4, 0x1000_11FC);
+        bus.write_u32(PI + 0x0C, 0x07);
+
+        assert_eq!(settings, [0x40, 0x12, 0x07, 0x03]);
+        assert_eq!(page, 373);
+        assert_eq!(bus.cycles_to_next_event(), 333);
+    }
+
+    #[test]
+    fn times_save_transfers_with_the_second_domain() {
+        let mut bus = bus();
+        bus.set_save(Some(Save::new(SaveType::Sram32K)));
+        for (offset, value) in [(0x24, 5), (0x28, 0x0C), (0x2C, 0x0D), (0x30, 2)] {
+            bus.write_u32(PI + offset, value);
+        }
+
+        bus.write_u32(PI + 4, 0x0800_0000);
+        bus.write_u32(PI + 0x0C, 0x07);
+
+        assert_eq!(bus.cycles_to_next_event(), 105);
+    }
+
+    #[test]
+    fn stops_a_transfer_on_reset() {
+        let mut bus = bus();
+
+        bus.write_u32(PI + 0x0C, 0x0F);
+        bus.write_u32(PI + 0x10, 1);
+        bus.tick(100);
+
         assert_eq!(bus.read_u32(PI + 0x10), 0);
         assert_eq!(bus.register(Interface::Mi, 2), 0);
     }
