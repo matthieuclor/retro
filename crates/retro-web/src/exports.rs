@@ -1,0 +1,75 @@
+use crate::{Emulator, Status};
+
+fn emulator<'a>(handle: *mut Emulator) -> &'a mut Emulator {
+    unsafe { &mut *handle }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_new() -> *mut Emulator {
+    Box::into_raw(Box::default())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_rom(handle: *mut Emulator, length: usize) -> *mut u8 {
+    emulator(handle).rom_buffer(length).as_mut_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_load(handle: *mut Emulator) -> bool {
+    emulator(handle).load()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_input(
+    handle: *mut Emulator,
+    port: usize,
+    pressed: u32,
+    x: f32,
+    y: f32,
+    c_x: f32,
+    c_y: f32,
+) {
+    emulator(handle).set_input(port, pressed, [x, y, c_x, c_y]);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_run_frame(handle: *mut Emulator) -> Status {
+    emulator(handle).run_frame()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_halted_at(handle: *mut Emulator) -> u32 {
+    emulator(handle).halted_at().unwrap_or_default() as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_frame(handle: *mut Emulator) -> *const u8 {
+    emulator(handle)
+        .frame()
+        .map_or(std::ptr::null(), |frame| frame.pixels.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_width(handle: *mut Emulator) -> usize {
+    emulator(handle).frame().map_or(0, |frame| frame.width)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_height(handle: *mut Emulator) -> usize {
+    emulator(handle).frame().map_or(0, |frame| frame.height)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_audio(handle: *mut Emulator) -> *const f32 {
+    emulator(handle).audio().as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_audio_frames(handle: *mut Emulator) -> usize {
+    emulator(handle).audio().len() / 2
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_audio_rate(handle: *mut Emulator) -> u32 {
+    emulator(handle).audio_rate()
+}

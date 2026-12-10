@@ -1,8 +1,16 @@
+use crate::Frame;
+
 const CTRL: usize = 0;
+const ORIGIN: usize = 1;
+const WIDTH: usize = 2;
 const V_INTR: usize = 3;
 const V_CURRENT: usize = 4;
 const V_TOTAL: usize = 6;
 const H_TOTAL: usize = 7;
+const H_VIDEO: usize = 9;
+const V_VIDEO: usize = 10;
+const X_SCALE: usize = 12;
+const Y_SCALE: usize = 13;
 
 pub const CPU_HZ: u64 = 93_750_000;
 pub const VI_HZ: u64 = 48_681_818;
@@ -11,11 +19,15 @@ const DEFAULT_V_TOTAL: u32 = 0x20D;
 const TYPE: u32 = 0b11;
 const SERRATE: u32 = 1 << 6;
 const HALF_LINE: u32 = 0x3FE;
+const RGBA5551: u32 = 2;
+const RGBA8888: u32 = 3;
+const FRACTION: u32 = 10;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Vi {
     registers: [u32; 16],
     elapsed: u64,
+    fields: u64,
 }
 
 impl Vi {
@@ -29,6 +41,52 @@ impl Vi {
         }
         self.registers[index] = value;
         false
+    }
+
+    pub fn fields(&self) -> u64 {
+        self.fields
+    }
+
+    pub fn frame(&self, rdram: &[u8]) -> Option<Frame> {
+        let ctrl = self.registers[CTRL];
+        let bytes = match ctrl & TYPE {
+            RGBA5551 => 2,
+            RGBA8888 => 4,
+            _ => return None,
+        };
+        let (h_start, h_end) = pair(self.registers[H_VIDEO], 0x3FF);
+        let (v_start, v_end) = pair(self.registers[V_VIDEO], 0x3FF);
+        let (x_offset, x_scale) = pair(self.registers[X_SCALE], 0xFFF);
+        let (y_offset, mut y_scale) = pair(self.registers[Y_SCALE], 0xFFF);
+        let mut lines = v_end.saturating_sub(v_start) / 2;
+        if ctrl & SERRATE != 0 {
+            lines *= 2;
+            y_scale /= 2;
+        }
+        let (width, x_step) = axis(h_end.saturating_sub(h_start), x_scale);
+        let (height, y_step) = axis(lines, y_scale);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let origin = (self.registers[ORIGIN] & 0x00FF_FFFF) as usize;
+        let line = (self.registers[WIDTH] & 0xFFF) as usize;
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            let row = ((y_offset + y as u32 * y_step) >> FRACTION) as usize * line;
+            for x in 0..width {
+                let column = ((x_offset + x as u32 * x_step) >> FRACTION) as usize;
+                let address = origin + (row + column) * bytes;
+                let word = (0..bytes).fold(0u32, |word, index| {
+                    word << 8 | u32::from(rdram[(address + index) % rdram.len()])
+                });
+                pixels.extend_from_slice(&color(word, bytes));
+            }
+        }
+        Some(Frame {
+            width,
+            height,
+            pixels,
+        })
     }
 
     pub fn tick(&mut self, cycles: u64) -> bool {
@@ -60,6 +118,7 @@ impl Vi {
         let mut half_line = (current & HALF_LINE) + 2;
         if half_line > total {
             half_line = 0;
+            self.fields += 1;
             if self.registers[CTRL] & SERRATE != 0 {
                 field ^= 1;
             }
@@ -67,6 +126,27 @@ impl Vi {
         self.registers[V_CURRENT] = half_line | field;
         self.registers[CTRL] & TYPE != 0 && half_line == self.registers[V_INTR] & HALF_LINE
     }
+}
+
+fn pair(value: u32, mask: u32) -> (u32, u32) {
+    (value >> 16 & mask, value & mask)
+}
+
+fn axis(dots: u32, scale: u32) -> (usize, u32) {
+    let step = scale.max(1 << FRACTION);
+    ((dots * scale / step) as usize, step)
+}
+
+fn color(word: u32, bytes: usize) -> [u8; 4] {
+    if bytes == 4 {
+        let [red, green, blue, _] = word.to_be_bytes();
+        return [red, green, blue, 0xFF];
+    }
+    let expand = |shift: u32| {
+        let value = (word >> shift & 0x1F) as u8;
+        value << 3 | value >> 2
+    };
+    [expand(11), expand(6), expand(1), 0xFF]
 }
 
 #[cfg(test)]
@@ -133,6 +213,112 @@ mod tests {
         vi.tick(1);
 
         assert_eq!(vi.read(V_CURRENT), 2);
+    }
+
+    #[test]
+    fn counts_the_fields_drawn_by_the_beam() {
+        let mut vi = Vi::default();
+        vi.write(V_TOTAL, 3);
+
+        vi.tick(LINE * 5);
+
+        assert_eq!(vi.fields(), 2);
+    }
+
+    fn scanned(registers: &[(usize, u32)], rdram: &[u8]) -> Option<Frame> {
+        let mut vi = Vi::default();
+        for &(index, value) in registers {
+            vi.write(index, value);
+        }
+        vi.frame(rdram)
+    }
+
+    #[test]
+    fn shows_nothing_while_blank_or_empty() {
+        let rdram = [0; 16];
+
+        assert_eq!(scanned(&[(H_VIDEO, 4), (V_VIDEO, 4)], &rdram), None);
+        assert_eq!(
+            scanned(&[(CTRL, 1), (H_VIDEO, 4), (V_VIDEO, 4)], &rdram),
+            None
+        );
+        assert_eq!(
+            scanned(&[(CTRL, 3), (V_VIDEO, 4), (X_SCALE, 0x400)], &rdram),
+            None
+        );
+        assert_eq!(
+            scanned(
+                &[(CTRL, 3), (H_VIDEO, 4), (X_SCALE, 0x400), (Y_SCALE, 0x400)],
+                &rdram
+            ),
+            None
+        );
+        assert_eq!(
+            scanned(
+                &[(CTRL, 3), (H_VIDEO, 0x0004_0002), (V_VIDEO, 0x0004_0002)],
+                &rdram
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn scales_a_true_color_framebuffer_from_its_offset() {
+        let rdram: Vec<u8> = (0..64).collect();
+        let registers = [
+            (CTRL, RGBA8888),
+            (ORIGIN, 0xFF00_0004),
+            (WIDTH, 3),
+            (H_VIDEO, 0x0010_0014),
+            (V_VIDEO, 0x0020_0024),
+            (X_SCALE, 0x0400_0200),
+            (Y_SCALE, 0x0000_0800),
+        ];
+
+        let frame = scanned(&registers, &rdram).unwrap();
+
+        assert_eq!((frame.width, frame.height), (2, 2));
+        assert_eq!(
+            frame.pixels,
+            [
+                8, 9, 10, 0xFF, 12, 13, 14, 0xFF, 32, 33, 34, 0xFF, 36, 37, 38, 0xFF
+            ]
+        );
+    }
+
+    #[test]
+    fn weaves_both_fields_when_interlaced() {
+        let rdram: Vec<u8> = (0..16).collect();
+        let registers = [
+            (CTRL, RGBA8888 | SERRATE),
+            (WIDTH, 1),
+            (H_VIDEO, 1),
+            (V_VIDEO, 4),
+            (X_SCALE, 0x400),
+            (Y_SCALE, 0x800),
+        ];
+
+        let frame = scanned(&registers, &rdram).unwrap();
+
+        assert_eq!((frame.width, frame.height), (1, 4));
+        assert_eq!(frame.pixels[4..8], [4, 5, 6, 0xFF]);
+    }
+
+    #[test]
+    fn wraps_reads_past_the_end_of_rdram() {
+        let rdram = [0xF8, 0x3F];
+        let registers = [
+            (CTRL, RGBA5551),
+            (ORIGIN, 2),
+            (H_VIDEO, 1),
+            (V_VIDEO, 2),
+            (X_SCALE, 0x400),
+            (Y_SCALE, 0x400),
+        ];
+
+        let frame = scanned(&registers, &rdram).unwrap();
+
+        assert_eq!(frame.pixels, [0xFF, 0, 0xFF, 0xFF]);
     }
 
     #[test]

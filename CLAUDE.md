@@ -11,6 +11,9 @@ cargo test --workspace                         # all tests
 cargo test -p retro-n64                        # one crate
 cargo cov                                      # tests + coverage, fails under 100% lines, alias in .cargo/config.toml
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p retro-web --target wasm32-unknown-unknown -- -D warnings
+cargo web                                      # build retro-web to target/wasm32-unknown-unknown/release/retro_web.wasm
+foreman start -f Procfile.dev                  # rebuilds the wasm on change (watchexec) and serves http://localhost:8000/crates/retro-web/www/
 cargo fmt --all
 cargo audit
 ```
@@ -30,5 +33,6 @@ A shared crate is extracted only when a second console actually needs it; until 
 - No comments in code or tests.
 - Add crates with `cargo add`, never by editing versions by hand. Ask before adding a new dependency.
 - Console crates stay plain Rust libraries with no browser dependency, so they run and are debugged natively; web code goes in `retro-web`.
+- `retro-web` talks to JavaScript through a raw wasm ABI: `extern "C"` functions taking and returning numbers and pointers into wasm memory, no bindings crate. They live in `exports.rs`, compiled only for `wasm32`, and only forward to logic tested natively.
 - Pure logic is tested with a `#[cfg(test)] mod tests` at the bottom of its file; whole-system behaviour is tested in `tests/` with public test ROMs.
 - A change is done when `cargo fmt`, clippy with `-D warnings` and `cargo cov` (100% line coverage) all pass. CI runs exactly these commands.

@@ -1,0 +1,11 @@
+[package]
+name = "retro-web"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+retro-n64 = { version = "0.1.0", path = "../retro-n64" }
+
+[lib]
+crate-type = ["cdylib", "rlib"]

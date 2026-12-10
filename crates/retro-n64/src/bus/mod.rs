@@ -22,7 +22,7 @@ use si::Si;
 use sp::Sp;
 use vi::Vi;
 
-use crate::{Controller, ControllerPak, Rdp, Rom, Save};
+use crate::{Controller, ControllerPak, Frame, Rdp, Rom, Save};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
 
@@ -129,6 +129,14 @@ impl Bus {
             Interface::Ri => self.registers.ri[index],
             Interface::Si => self.read_si(index),
         }
+    }
+
+    pub fn frame(&self) -> Option<Frame> {
+        self.vi.frame(&self.rdram)
+    }
+
+    pub fn fields(&self) -> u64 {
+        self.vi.fields()
     }
 
     pub fn tick(&mut self, cycles: u64) {

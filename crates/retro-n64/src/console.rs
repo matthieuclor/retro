@@ -1,4 +1,4 @@
-use crate::{Bus, Controller, ControllerPak, Cpu, RamSize, Rom, Rsp, Save, Unimplemented};
+use crate::{Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Rom, Rsp, Save, Unimplemented};
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
 const RSP_STEPS: u8 = 2;
@@ -66,6 +66,18 @@ impl Console {
         if self.rsp_phase >= CPU_STEPS {
             self.rsp_phase -= CPU_STEPS;
             self.rsp.step(&mut self.bus);
+        }
+        Ok(())
+    }
+
+    pub fn frame(&self) -> Option<Frame> {
+        self.bus.frame()
+    }
+
+    pub fn run_frame(&mut self) -> Result<(), Unimplemented> {
+        let fields = self.bus.fields();
+        while self.bus.fields() == fields {
+            self.step()?;
         }
         Ok(())
     }
@@ -182,6 +194,45 @@ mod tests {
 
         assert_eq!(console.audio_rate(), 44_095);
         assert_eq!(console.drain_audio(), vec![[0x0102, 0x0304]]);
+    }
+
+    #[test]
+    fn runs_until_the_beam_ends_the_field() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0440_0018, 3);
+
+        console.run_frame().unwrap();
+
+        assert_eq!(console.bus().fields(), 1);
+        assert_eq!(console.bus().register(Interface::Vi, 4), 0);
+        assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
+
+        let mut broken = super::tests::console(&[0x4200_0002]);
+        assert!(broken.run_frame().is_err());
+    }
+
+    #[test]
+    fn shows_the_framebuffer_scanned_by_the_vi() {
+        let mut console = console(&[LOOP, 0]);
+        assert_eq!(console.frame(), None);
+        console.bus.write_u32(0x0010_0000, 0xF801_07C1);
+        console.bus.write_u32(0x0010_0004, 0x003F_FFFF);
+        for (index, value) in [2, 0x0010_0000, 2, 0, 0, 0, 0, 0, 0, 2, 4, 0, 0x400, 0x400]
+            .into_iter()
+            .enumerate()
+        {
+            console.bus.write_u32(0x0440_0000 + index as u32 * 4, value);
+        }
+
+        let frame = console.frame().unwrap();
+
+        assert_eq!((frame.width, frame.height), (2, 2));
+        assert_eq!(
+            frame.pixels,
+            [
+                0xFF, 0, 0, 0xFF, 0, 0xFF, 0, 0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+            ]
+        );
     }
 
     #[test]
