@@ -1,10 +1,17 @@
 use super::Bus;
-use crate::{Header, physical_address};
+use crate::{Header, VideoStandard, physical_address};
 
 const BOOT_CODE: std::ops::Range<usize> = 0x40..0x1000;
 const GAME_CODE_START: usize = 0x1000;
 const GAME_CODE_SIZE: usize = 0x10_0000;
+const TV_TYPE_ADDRESS: u32 = 0x300;
+const ROM_TYPE_ADDRESS: u32 = 0x304;
+const ROM_BASE_ADDRESS: u32 = 0x308;
+const RESET_TYPE_ADDRESS: u32 = 0x30C;
 const RAM_SIZE_ADDRESS: u32 = 0x318;
+const CARTRIDGE: u32 = 0;
+const CARTRIDGE_BASE: u32 = 0xB000_0000;
+const COLD_RESET: u32 = 0;
 
 impl Bus {
     pub fn boot(&mut self, header: &Header) -> u32 {
@@ -17,6 +24,15 @@ impl Bus {
         if let Some(destination) = destination {
             self.rdram[destination..destination + code.len()].copy_from_slice(code);
         }
+        let tv_type = match header.video_standard() {
+            VideoStandard::Pal => 0,
+            VideoStandard::Ntsc => 1,
+            VideoStandard::Mpal => 2,
+        };
+        self.write_u32(TV_TYPE_ADDRESS, tv_type);
+        self.write_u32(ROM_TYPE_ADDRESS, CARTRIDGE);
+        self.write_u32(ROM_BASE_ADDRESS, CARTRIDGE_BASE);
+        self.write_u32(RESET_TYPE_ADDRESS, COLD_RESET);
         self.write_u32(RAM_SIZE_ADDRESS, self.rdram.len() as u32);
         header.boot_address
     }
@@ -39,6 +55,23 @@ mod tests {
         assert_eq!(&bus.rdram[0x400..0x10_0400], &rom.data()[0x1000..0x10_1000]);
         assert_eq!(bus.rdram[0x10_0400], 0);
         assert_eq!(bus.read_u32(0x318), 0x80_0000);
+    }
+
+    #[test]
+    fn leaves_the_boot_variables_for_libultra() {
+        for (destination, tv_type) in [(b'P', 0), (b'E', 1), (b'B', 2)] {
+            let mut bytes = test_rom().data().to_vec();
+            bytes[0x3E] = destination;
+            let rom = Rom::parse(&bytes).unwrap();
+            let mut bus = Bus::new(&rom, RamSize::Base);
+
+            bus.boot(&rom.header);
+
+            assert_eq!(bus.read_u32(0x300), tv_type);
+            assert_eq!(bus.read_u32(0x304), 0);
+            assert_eq!(bus.read_u32(0x308), 0xB000_0000);
+            assert_eq!(bus.read_u32(0x30C), 0);
+        }
     }
 
     #[test]
@@ -76,7 +109,7 @@ mod tests {
 
             assert_eq!(entry, boot_address);
             assert!(
-                bus.rdram[..0x318].iter().all(|&byte| byte == 0),
+                bus.rdram[..0x300].iter().all(|&byte| byte == 0),
                 "{boot_address:#010X}"
             );
         }
