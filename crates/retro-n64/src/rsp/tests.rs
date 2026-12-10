@@ -150,6 +150,16 @@ fn follows_branches_and_jumps_after_their_delay_slot() {
 }
 
 #[test]
+fn branches_when_greater_or_equal_to_zero() {
+    let (mut rsp, mut bus) = machine(&[i(0x01, 0, 0x01, 4)], 1);
+
+    run(&mut rsp, &mut bus, 2);
+
+    assert_eq!(bus.rsp_pc(), (0x14, 0x18));
+    assert_eq!(rsp.gpr(31), 0);
+}
+
+#[test]
 fn links_even_when_a_regimm_branch_is_not_taken() {
     let (mut rsp, mut bus) = machine(&[i(0x01, 0, 0, 4), i(0x01, 0, 0x10, 4)], 1);
 

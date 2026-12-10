@@ -102,19 +102,39 @@ impl Console {
         let mut cycles = 0;
         while cycles < budget && self.bus.interrupt_pending() == interrupt {
             if self.bus.rsp_halted() {
-                self.rsp_phase = ((u64::from(self.rsp_phase)
-                    + (budget - cycles) * u64::from(RSP_STEPS))
-                    % u64::from(CPU_STEPS)) as u8;
+                self.rsp_phase = self.phase_after(budget - cycles);
                 cycles = budget;
             } else {
-                self.rsp_cycle();
-                self.rsp_cycle();
-                cycles += 2;
+                cycles += self.run_rsp(budget - cycles);
             }
         }
         self.cpu.skip(cycles);
         self.bus.tick(cycles);
         self.cycles += cycles;
+    }
+
+    fn run_rsp(&mut self, cycles: u64) -> u64 {
+        let steps = self.rsp_steps(cycles);
+        let executed = self.rsp.run(&mut self.bus, steps);
+        let used = if executed == steps {
+            cycles
+        } else {
+            let cycle = (3 * executed - u64::from(self.rsp_phase)).div_ceil(2);
+            cycle.next_multiple_of(2)
+        };
+        for _ in executed..self.rsp_steps(used) {
+            self.rsp.step(&mut self.bus);
+        }
+        self.rsp_phase = self.phase_after(used);
+        used
+    }
+
+    fn rsp_steps(&self, cycles: u64) -> u64 {
+        (u64::from(self.rsp_phase) + cycles * u64::from(RSP_STEPS)) / u64::from(CPU_STEPS)
+    }
+
+    fn phase_after(&self, cycles: u64) -> u8 {
+        ((u64::from(self.rsp_phase) + cycles * u64::from(RSP_STEPS)) % u64::from(CPU_STEPS)) as u8
     }
 
     pub fn frame(&self) -> Option<Frame> {
@@ -296,6 +316,48 @@ mod tests {
         assert_eq!(console.bus().register(Interface::Mi, 2), 1);
         assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
         assert_eq!(console.cycles, 10);
+    }
+
+    #[test]
+    fn runs_a_busy_rsp_for_the_whole_idle_stretch() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0400_1000, 0x2421_0001);
+        console.bus.write_u32(0x0400_1004, 0x0800_0000);
+        console.bus.write_u32(0x0404_0010, 1);
+
+        console.run(10);
+
+        assert_eq!(console.rsp().gpr(1), 2);
+        assert_eq!(console.cycles, 10);
+    }
+
+    #[test]
+    fn finishes_the_cycle_pair_after_an_rsp_register_write() {
+        let mut console = console(&[LOOP, 0]);
+        for (index, word) in [
+            0,
+            0,
+            0,
+            0,
+            0x4080_3800,
+            0x3401_0007,
+            0x3402_0009,
+            0x0000_000D,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            console.bus.write_u32(0x0400_1000 + index as u32 * 4, word);
+        }
+        console.bus.write_u32(0x0430_000C, 1 << 1);
+        console.bus.write_u32(0x0404_0010, 0x101);
+
+        console.run(20);
+
+        assert_eq!(console.rsp().gpr(1), 7);
+        assert_eq!(console.rsp().gpr(2), 9);
+        assert_eq!(console.bus().register(Interface::Mi, 2), 1);
+        assert_eq!(console.cycles, 20);
     }
 
     #[test]

@@ -1,9 +1,8 @@
-use super::Rsp;
-use crate::{Bus, Instruction};
+use super::{Rsp, decode::Decoded};
+use crate::Bus;
 
 const LANES: u32 = 8;
 const BYTES: u32 = 16;
-const SHIFTS: [u32; 12] = [0, 1, 2, 3, 4, 4, 3, 3, 4, 4, 4, 4];
 const SFV_LANES: [(u32, [u32; 4]); 8] = [
     (0, [0, 1, 2, 3]),
     (15, [0, 1, 2, 3]),
@@ -44,192 +43,99 @@ impl Vector {
     }
 }
 
-fn element(i: Instruction) -> u32 {
-    (i.0 >> 7) & 0xF
-}
-
 impl Rsp {
-    pub(super) fn cop2(&mut self, i: Instruction) {
-        let rt = i.rt();
-        let vs = i.rd();
-        let e = element(i);
-        match i.rs() {
-            0x00 => {
-                let value = u16::from_be_bytes([self.vpr[vs].byte(e), self.vpr[vs].byte(e + 1)]);
-                self.gpr[rt] = value as i16 as u32;
-            }
-            0x02 => {
-                self.gpr[rt] = match vs & 3 {
-                    0 => self.vco as i16 as u32,
-                    1 => self.vcc as i16 as u32,
-                    _ => u32::from(self.vce),
-                }
-            }
-            0x04 => {
-                let value = self.gpr[rt];
-                self.vpr[vs].set_byte(e, (value >> 8) as u8);
-                if e != BYTES - 1 {
-                    self.vpr[vs].set_byte(e + 1, value as u8);
-                }
-            }
-            0x06 => {
-                let value = self.gpr[rt];
-                match vs & 3 {
-                    0 => self.vco = value as u16,
-                    1 => self.vcc = value as u16,
-                    _ => self.vce = value as u8,
-                }
-            }
-            rs if rs & 0x10 != 0 => self.compute(i),
-            _ => {}
+    pub(super) fn move_from_vector(&mut self, d: &Decoded) {
+        let vector = self.vpr[d.rd()];
+        let value = u16::from_be_bytes([vector.byte(d.element), vector.byte(d.element + 1)]);
+        self.gpr[d.rt()] = value as i16 as u32;
+    }
+
+    pub(super) fn move_from_control(&mut self, d: &Decoded) {
+        self.gpr[d.rt()] = match d.rd() & 3 {
+            0 => self.vco as i16 as u32,
+            1 => self.vcc as i16 as u32,
+            _ => u32::from(self.vce),
         }
     }
 
-    pub(super) fn load_vector(&mut self, bus: &Bus, i: Instruction) {
-        let Some((kind, address)) = self.vector_address(i) else {
-            return;
-        };
-        let vt = i.rt();
-        let e = element(i);
-        if kind == 11 {
-            return self.load_transposed(bus, vt, e, address);
-        }
-        let dmem = |offset: u32| bus.dmem_byte(offset);
-        let register = &mut self.vpr[vt];
-        match kind {
-            0..=3 => {
-                for offset in 0..(1 << SHIFTS[kind]) {
-                    if e + offset < BYTES {
-                        register.set_byte(e + offset, dmem(address.wrapping_add(offset)));
-                    }
-                }
-            }
-            4 => {
-                for offset in 0..BYTES - (address & 15) {
-                    if e + offset < BYTES {
-                        register.set_byte(e + offset, dmem(address.wrapping_add(offset)));
-                    }
-                }
-            }
-            5 => {
-                let start = BYTES - (address & 15) + e;
-                let aligned = address & !15;
-                for index in start..BYTES {
-                    register.set_byte(index, dmem(aligned + index - start));
-                }
-            }
-            6..=8 => {
-                let (step, shift) = match kind {
-                    6 => (1, 8),
-                    7 => (1, 7),
-                    _ => (2, 7),
-                };
-                let index = (address & 7).wrapping_sub(e);
-                let aligned = address & !7;
-                for lane in 0..LANES {
-                    let byte = dmem(aligned + (index.wrapping_add(lane * step) & 15));
-                    register.0[lane as usize] = u16::from(byte) << shift;
-                }
-            }
-            9 => {
-                let index = (address & 7).wrapping_sub(e);
-                let aligned = address & !7;
-                let mut packed = Vector::default();
-                for lane in 0..4 {
-                    let first = index.wrapping_add(lane * 4);
-                    packed.0[lane as usize] = u16::from(dmem(aligned + (first & 15))) << 7;
-                    packed.0[lane as usize + 4] =
-                        u16::from(dmem(aligned + (first.wrapping_add(8) & 15))) << 7;
-                }
-                for index in e..(e + 8).min(BYTES) {
-                    register.set_byte(index, packed.byte(index));
-                }
-            }
-            _ => {}
+    pub(super) fn move_to_vector(&mut self, d: &Decoded) {
+        let value = self.gpr[d.rt()];
+        let vector = &mut self.vpr[d.rd()];
+        vector.set_byte(d.element, (value >> 8) as u8);
+        if d.element != BYTES - 1 {
+            vector.set_byte(d.element + 1, value as u8);
         }
     }
 
-    pub(super) fn store_vector(&self, bus: &mut Bus, i: Instruction) {
-        let Some((kind, address)) = self.vector_address(i) else {
-            return;
-        };
-        let vt = i.rt();
-        let e = element(i);
-        let register = self.vpr[vt];
-        match kind {
-            0..=3 => {
-                for offset in 0..(1 << SHIFTS[kind]) {
-                    bus.set_dmem_byte(address.wrapping_add(offset), register.byte(e + offset));
-                }
-            }
-            4 => {
-                for offset in 0..BYTES - (address & 15) {
-                    bus.set_dmem_byte(address.wrapping_add(offset), register.byte(e + offset));
-                }
-            }
-            5 => {
-                let length = address & 15;
-                let aligned = address & !15;
-                for offset in 0..length {
-                    let byte = register.byte(e + offset + BYTES - length);
-                    bus.set_dmem_byte(aligned + offset, byte);
-                }
-            }
-            6 | 7 => {
-                for offset in 0..LANES {
-                    let index = e + offset;
-                    let packed = (index & 15 < 8) == (kind == 6);
-                    let byte = if packed {
-                        register.byte((index & 7) << 1)
-                    } else {
-                        (register.lane(index) >> 7) as u8
-                    };
-                    bus.set_dmem_byte(address.wrapping_add(offset), byte);
-                }
-            }
-            8 => {
-                let index = address & 7;
-                let aligned = address & !7;
-                for lane in 0..LANES {
-                    let byte = e + lane * 2;
-                    let value = (register.byte(byte) << 1) | (register.byte(byte + 1) >> 7);
-                    bus.set_dmem_byte(aligned + ((index + lane * 2) & 15), value);
-                }
-            }
-            9 => {
-                let index = address & 7;
-                let aligned = address & !7;
-                let lanes = SFV_LANES
-                    .iter()
-                    .find(|(element, _)| *element == e)
-                    .map(|(_, lanes)| *lanes);
-                for slot in 0..4 {
-                    let value = lanes.map_or(0, |lanes| (register.lane(lanes[slot]) >> 7) as u8);
-                    bus.set_dmem_byte(aligned + ((index + slot as u32 * 4) & 15), value);
-                }
-            }
-            10 => {
-                let index = address & 7;
-                let aligned = address & !7;
-                for offset in 0..BYTES {
-                    bus.set_dmem_byte(aligned + ((index + offset) & 15), register.byte(e + offset));
-                }
-            }
-            _ => self.store_transposed(bus, vt, e, address),
+    pub(super) fn move_to_control(&mut self, d: &Decoded) {
+        let value = self.gpr[d.rt()];
+        match d.rd() & 3 {
+            0 => self.vco = value as u16,
+            1 => self.vcc = value as u16,
+            _ => self.vce = value as u8,
         }
     }
 
-    fn vector_address(&self, i: Instruction) -> Option<(usize, u32)> {
-        let kind = i.rd();
-        let shift = *SHIFTS.get(kind)?;
-        let offset = ((((i.0 & 0x7F) << 25) as i32) >> 25) as u32;
-        Some((kind, self.gpr[i.rs()].wrapping_add(offset << shift)))
+    pub(super) fn load_bytes(&mut self, bus: &Bus, d: &Decoded, address: u32, count: u32) {
+        let e = d.element;
+        let register = &mut self.vpr[d.rt()];
+        for offset in 0..count.min(BYTES - e) {
+            register.set_byte(e + offset, bus.dmem_byte(address.wrapping_add(offset)));
+        }
     }
 
-    fn load_transposed(&mut self, bus: &Bus, vt: usize, e: u32, address: u32) {
+    pub(super) fn load_quad(&mut self, bus: &Bus, d: &Decoded, address: u32) {
+        self.load_bytes(bus, d, address, BYTES - (address & 15));
+    }
+
+    pub(super) fn load_rest(&mut self, bus: &Bus, d: &Decoded, address: u32) {
+        let start = BYTES - (address & 15) + d.element;
+        let aligned = address & !15;
+        let register = &mut self.vpr[d.rt()];
+        for index in start..BYTES {
+            register.set_byte(index, bus.dmem_byte(aligned + index - start));
+        }
+    }
+
+    pub(super) fn load_packed(
+        &mut self,
+        bus: &Bus,
+        d: &Decoded,
+        address: u32,
+        step: u32,
+        shift: u32,
+    ) {
+        let index = (address & 7).wrapping_sub(d.element);
+        let aligned = address & !7;
+        let register = &mut self.vpr[d.rt()];
+        for lane in 0..LANES {
+            let byte = bus.dmem_byte(aligned + (index.wrapping_add(lane * step) & 15));
+            register.0[lane as usize] = u16::from(byte) << shift;
+        }
+    }
+
+    pub(super) fn load_fourth(&mut self, bus: &Bus, d: &Decoded, address: u32) {
+        let e = d.element;
+        let index = (address & 7).wrapping_sub(e);
+        let aligned = address & !7;
+        let mut packed = Vector::default();
+        for lane in 0..4 {
+            let first = index.wrapping_add(lane * 4);
+            packed.0[lane as usize] = u16::from(bus.dmem_byte(aligned + (first & 15))) << 7;
+            packed.0[lane as usize + 4] =
+                u16::from(bus.dmem_byte(aligned + (first.wrapping_add(8) & 15))) << 7;
+        }
+        let register = &mut self.vpr[d.rt()];
+        for index in e..(e + 8).min(BYTES) {
+            register.set_byte(index, packed.byte(index));
+        }
+    }
+
+    pub(super) fn load_transposed(&mut self, bus: &Bus, d: &Decoded, address: u32) {
+        let e = d.element;
         let begin = address & !7;
         let mut current = begin + ((e + (address & 8)) & 15);
-        let base = vt & !7;
+        let base = d.rt() & !7;
         let mut register = (e >> 1) as usize;
         for lane in 0..LANES {
             for byte in 0..2 {
@@ -243,10 +149,82 @@ impl Rsp {
         }
     }
 
-    fn store_transposed(&self, bus: &mut Bus, vt: usize, e: u32, address: u32) {
-        let base = vt & !7;
-        let mut element = BYTES - (e & !1);
-        let mut index = (address & 7).wrapping_sub(e & !1);
+    pub(super) fn store_bytes(&self, bus: &mut Bus, d: &Decoded, address: u32, count: u32) {
+        let register = self.vpr[d.rt()];
+        for offset in 0..count {
+            bus.set_dmem_byte(
+                address.wrapping_add(offset),
+                register.byte(d.element + offset),
+            );
+        }
+    }
+
+    pub(super) fn store_quad(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        self.store_bytes(bus, d, address, BYTES - (address & 15));
+    }
+
+    pub(super) fn store_rest(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        let register = self.vpr[d.rt()];
+        let length = address & 15;
+        let aligned = address & !15;
+        for offset in 0..length {
+            let byte = register.byte(d.element + offset + BYTES - length);
+            bus.set_dmem_byte(aligned + offset, byte);
+        }
+    }
+
+    pub(super) fn store_packed(&self, bus: &mut Bus, d: &Decoded, address: u32, signed: bool) {
+        let register = self.vpr[d.rt()];
+        for offset in 0..LANES {
+            let index = d.element + offset;
+            let byte = if (index & 15 < 8) == signed {
+                register.byte((index & 7) << 1)
+            } else {
+                (register.lane(index) >> 7) as u8
+            };
+            bus.set_dmem_byte(address.wrapping_add(offset), byte);
+        }
+    }
+
+    pub(super) fn store_half(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        let register = self.vpr[d.rt()];
+        let index = address & 7;
+        let aligned = address & !7;
+        for lane in 0..LANES {
+            let byte = d.element + lane * 2;
+            let value = (register.byte(byte) << 1) | (register.byte(byte + 1) >> 7);
+            bus.set_dmem_byte(aligned + ((index + lane * 2) & 15), value);
+        }
+    }
+
+    pub(super) fn store_fourth(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        let register = self.vpr[d.rt()];
+        let index = address & 7;
+        let aligned = address & !7;
+        let lanes = SFV_LANES
+            .iter()
+            .find(|(element, _)| *element == d.element)
+            .map(|(_, lanes)| *lanes);
+        for slot in 0..4 {
+            let value = lanes.map_or(0, |lanes| (register.lane(lanes[slot]) >> 7) as u8);
+            bus.set_dmem_byte(aligned + ((index + slot as u32 * 4) & 15), value);
+        }
+    }
+
+    pub(super) fn store_wrapped(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        let register = self.vpr[d.rt()];
+        let index = address & 7;
+        let aligned = address & !7;
+        for offset in 0..BYTES {
+            let byte = register.byte(d.element + offset);
+            bus.set_dmem_byte(aligned + ((index + offset) & 15), byte);
+        }
+    }
+
+    pub(super) fn store_transposed(&self, bus: &mut Bus, d: &Decoded, address: u32) {
+        let base = d.rt() & !7;
+        let mut element = BYTES - (d.element & !1);
+        let mut index = (address & 7).wrapping_sub(d.element & !1);
         let aligned = address & !7;
         for register in &self.vpr[base..base + 8] {
             for _ in 0..2 {

@@ -91,9 +91,9 @@ impl Bus {
         self.sp.next_pc = (pc + 4) & PC_MASK;
     }
 
-    pub(crate) fn advance_rsp_pc(&mut self, next_pc: u32) {
-        self.sp.pc = self.sp.next_pc;
-        self.sp.next_pc = next_pc & PC_MASK;
+    pub(crate) fn set_rsp_pcs(&mut self, pc: u32, next_pc: u32) {
+        self.sp.pc = pc;
+        self.sp.next_pc = next_pc;
     }
 
     pub(crate) fn rsp_break(&mut self) {
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(bus.read_u32(0x0408_0000), 0xFFC);
         assert_eq!(bus.rsp_pc(), (0xFFC, 0));
 
-        bus.advance_rsp_pc(0x123);
+        bus.set_rsp_pcs(0, 0x120);
         assert_eq!(bus.rsp_pc(), (0, 0x120));
         bus.write_u32(0x0408_0004, 1);
         assert_eq!(bus.read_u32(0x0408_0004), 0);

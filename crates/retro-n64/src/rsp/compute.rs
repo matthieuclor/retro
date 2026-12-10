@@ -1,9 +1,37 @@
 use std::array::from_fn;
 
-use super::{Rsp, Vector};
-use crate::Instruction;
+use super::{Rsp, Vector, decode::Decoded};
 
 type Lanes = [u16; 8];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Less,
+    Equal,
+    NotEqual,
+    GreaterOrEqual,
+}
+
+const BROADCAST: [[usize; 8]; 16] = broadcast_sources();
+
+const fn broadcast_sources() -> [[usize; 8]; 16] {
+    let mut table = [[0; 8]; 16];
+    let mut element = 0;
+    while element < 16 {
+        let mut lane = 0;
+        while lane < 8 {
+            table[element][lane] = match element {
+                0 | 1 => lane,
+                2 | 3 => (lane & 6) | (element & 1),
+                4..=7 => (lane & 4) | (element & 3),
+                _ => element & 7,
+            };
+            lane += 1;
+        }
+        element += 1;
+    }
+    table
+}
 
 const RECIPROCALS: [u16; 512] = reciprocals();
 const INVERSE_SQUARE_ROOTS: [u16; 512] = inverse_square_roots();
@@ -52,11 +80,35 @@ fn wrap(accumulator: i64) -> i64 {
     (accumulator << 16) >> 16
 }
 
-fn clamp_signed(accumulator: i64) -> u16 {
+pub fn rounded(s: u16, t: u16) -> i64 {
+    signed(s) * signed(t) * 2 + 0x8000
+}
+
+pub fn doubled(s: u16, t: u16) -> i64 {
+    signed(s) * signed(t) * 2
+}
+
+pub fn low_product(s: u16, t: u16) -> i64 {
+    (unsigned(s) * unsigned(t)) >> 16
+}
+
+pub fn mixed(s: u16, t: u16) -> i64 {
+    signed(s) * unsigned(t)
+}
+
+pub fn mixed_swapped(s: u16, t: u16) -> i64 {
+    unsigned(s) * signed(t)
+}
+
+pub fn high(s: u16, t: u16) -> i64 {
+    (signed(s) * signed(t)) << 16
+}
+
+pub fn clamp_signed(accumulator: i64) -> u16 {
     (accumulator >> 16).clamp(-0x8000, 0x7FFF) as u16
 }
 
-fn clamp_unsigned(accumulator: i64) -> u16 {
+pub fn clamp_unsigned(accumulator: i64) -> u16 {
     match accumulator >> 16 {
         value if value < 0 => 0,
         value if value > 0x7FFF => 0xFFFF,
@@ -64,7 +116,7 @@ fn clamp_unsigned(accumulator: i64) -> u16 {
     }
 }
 
-fn clamp_low(accumulator: i64) -> u16 {
+pub fn clamp_low(accumulator: i64) -> u16 {
     match accumulator >> 16 {
         value if value < -0x8000 => 0,
         value if value > 0x7FFF => 0xFFFF,
@@ -72,11 +124,11 @@ fn clamp_low(accumulator: i64) -> u16 {
     }
 }
 
-fn low(accumulator: i64) -> u16 {
+pub fn low(accumulator: i64) -> u16 {
     accumulator as u16
 }
 
-fn middle(accumulator: i64) -> u16 {
+pub fn middle(accumulator: i64) -> u16 {
     (accumulator >> 16) as u16
 }
 
@@ -89,16 +141,7 @@ fn flag(flags: u16, lane: usize) -> bool {
 }
 
 fn broadcast(vector: Vector, element: u32) -> Lanes {
-    let element = element as usize;
-    from_fn(|lane| {
-        let source = match element {
-            0 | 1 => lane,
-            2 | 3 => (lane & 6) | (element & 1),
-            4..=7 => (lane & 4) | (element & 3),
-            _ => element & 7,
-        };
-        vector.0[source]
-    })
+    BROADCAST[element as usize % 16].map(|source| vector.0[source])
 }
 
 fn reciprocal(input: i32, square_root: bool) -> u32 {
@@ -127,84 +170,20 @@ fn reciprocal(input: i32, square_root: bool) -> u32 {
 }
 
 impl Rsp {
-    pub(super) fn compute(&mut self, i: Instruction) {
-        let element = i.rs() as u32 & 0xF;
-        let vs = i.rd();
-        let vd = i.sa() as usize;
-        let s = self.vpr[vs].0;
-        let t = broadcast(self.vpr[i.rt()], element);
-        let result = match i.funct() {
-            0x00 => self.multiply(
-                s,
-                t,
-                false,
-                |s, t| signed(s) * signed(t) * 2 + 0x8000,
-                clamp_signed,
-            ),
-            0x01 => self.multiply(
-                s,
-                t,
-                false,
-                |s, t| signed(s) * signed(t) * 2 + 0x8000,
-                clamp_unsigned,
-            ),
-            0x02 => self.round(t, vs, |accumulator| accumulator >= 0),
-            0x03 => self.multiply_quantized(s, t),
-            0x04 => self.multiply(s, t, false, |s, t| (unsigned(s) * unsigned(t)) >> 16, low),
-            0x05 => self.multiply(s, t, false, |s, t| signed(s) * unsigned(t), middle),
-            0x06 => self.multiply(s, t, false, |s, t| unsigned(s) * signed(t), low),
-            0x07 => self.multiply(
-                s,
-                t,
-                false,
-                |s, t| (signed(s) * signed(t)) << 16,
-                clamp_signed,
-            ),
-            0x08 => self.multiply(s, t, true, |s, t| signed(s) * signed(t) * 2, clamp_signed),
-            0x09 => self.multiply(s, t, true, |s, t| signed(s) * signed(t) * 2, clamp_unsigned),
-            0x0A => self.round(t, vs, |accumulator| accumulator < 0),
-            0x0B => self.accumulate_quantized(),
-            0x0C => self.multiply(
-                s,
-                t,
-                true,
-                |s, t| (unsigned(s) * unsigned(t)) >> 16,
-                clamp_low,
-            ),
-            0x0D => self.multiply(s, t, true, |s, t| signed(s) * unsigned(t), clamp_signed),
-            0x0E => self.multiply(s, t, true, |s, t| unsigned(s) * signed(t), clamp_low),
-            0x0F => self.multiply(
-                s,
-                t,
-                true,
-                |s, t| (signed(s) * signed(t)) << 16,
-                clamp_signed,
-            ),
-            0x10 => self.add(s, t, |s, t, carry| s + t + carry),
-            0x11 => self.add(s, t, |s, t, carry| s - t - carry),
-            0x13 => self.absolute(s, t),
-            0x14 => self.add_carry(s, t),
-            0x15 => self.subtract_carry(s, t),
-            0x1D => self.read_accumulator(element),
-            0x20..=0x23 => self.compare(s, t, i.funct()),
-            0x24 => self.clip_low(s, t),
-            0x25 => self.clip_high(s, t),
-            0x26 => self.clip_ones(s, t),
-            0x27 => self.merge(s, t),
-            0x28 => self.bitwise(s, t, |s, t| s & t),
-            0x29 => self.bitwise(s, t, |s, t| !(s & t)),
-            0x2A => self.bitwise(s, t, |s, t| s | t),
-            0x2B => self.bitwise(s, t, |s, t| !(s | t)),
-            0x2C => self.bitwise(s, t, |s, t| s ^ t),
-            0x2D => self.bitwise(s, t, |s, t| !(s ^ t)),
-            0x30..=0x36 => self.single_lane(i, element, vd, t),
-            0x37 | 0x3F => return,
-            _ => {
-                self.set_low(from_fn(|lane| s[lane].wrapping_add(t[lane])));
-                [0; 8]
-            }
-        };
-        self.vpr[vd] = Vector(result);
+    #[inline(never)]
+    pub(super) fn vector(
+        &mut self,
+        d: &Decoded,
+        operation: impl FnOnce(&mut Self, Lanes, Lanes) -> Lanes,
+    ) {
+        let s = self.vpr[d.rd()].0;
+        let t = broadcast(self.vpr[d.rt()], d.element);
+        self.vpr[d.sa()] = Vector(operation(self, s, t));
+    }
+
+    pub(super) fn reserved(&mut self, s: Lanes, t: Lanes) -> Lanes {
+        self.set_low(from_fn(|lane| s[lane].wrapping_add(t[lane])));
+        [0; 8]
     }
 
     fn set_low(&mut self, values: Lanes) {
@@ -213,13 +192,14 @@ impl Rsp {
         }
     }
 
-    fn multiply(
+    #[inline(always)]
+    pub(super) fn multiply(
         &mut self,
         s: Lanes,
         t: Lanes,
         accumulate: bool,
-        product: fn(u16, u16) -> i64,
-        clamp: fn(i64) -> u16,
+        product: impl Fn(u16, u16) -> i64,
+        clamp: impl Fn(i64) -> u16,
     ) -> Lanes {
         from_fn(|lane| {
             let base = if accumulate {
@@ -232,7 +212,7 @@ impl Rsp {
         })
     }
 
-    fn round(&mut self, t: Lanes, vs: usize, applies: fn(i64) -> bool) -> Lanes {
+    pub(super) fn round(&mut self, t: Lanes, vs: usize, applies: impl Fn(i64) -> bool) -> Lanes {
         let shift = if vs & 1 != 0 { 16 } else { 0 };
         from_fn(|lane| {
             let accumulator = self.accumulator[lane];
@@ -243,7 +223,7 @@ impl Rsp {
         })
     }
 
-    fn multiply_quantized(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn multiply_quantized(&mut self, s: Lanes, t: Lanes) -> Lanes {
         from_fn(|lane| {
             let mut product = i32::from(s[lane] as i16) * i32::from(t[lane] as i16);
             if product < 0 {
@@ -254,7 +234,7 @@ impl Rsp {
         })
     }
 
-    fn accumulate_quantized(&mut self) -> Lanes {
+    pub(super) fn accumulate_quantized(&mut self) -> Lanes {
         from_fn(|lane| {
             let accumulator = self.accumulator[lane];
             let mut product = (accumulator >> 16) as i32;
@@ -270,7 +250,12 @@ impl Rsp {
         })
     }
 
-    fn add(&mut self, s: Lanes, t: Lanes, operation: fn(i64, i64, i64) -> i64) -> Lanes {
+    pub(super) fn add(
+        &mut self,
+        s: Lanes,
+        t: Lanes,
+        operation: impl Fn(i64, i64, i64) -> i64,
+    ) -> Lanes {
         let carries = self.vco;
         let sums: [i64; 8] = from_fn(|lane| {
             operation(
@@ -284,7 +269,7 @@ impl Rsp {
         sums.map(|sum| sum.clamp(-0x8000, 0x7FFF) as u16)
     }
 
-    fn absolute(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn absolute(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let pairs: [(u16, u16); 8] = from_fn(|lane| match (s[lane] as i16).signum() {
             -1 if t[lane] == 0x8000 => (0x8000, 0x7FFF),
             -1 => (t[lane].wrapping_neg(), t[lane].wrapping_neg()),
@@ -295,7 +280,7 @@ impl Rsp {
         pairs.map(|(_, result)| result)
     }
 
-    fn add_carry(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn add_carry(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let mut carries = 0;
         let result = from_fn(|lane| {
             let sum = u32::from(s[lane]) + u32::from(t[lane]);
@@ -307,7 +292,7 @@ impl Rsp {
         result
     }
 
-    fn subtract_carry(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn subtract_carry(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let mut flags = 0;
         let result = from_fn(|lane| {
             let difference = i32::from(s[lane]) - i32::from(t[lane]);
@@ -319,7 +304,7 @@ impl Rsp {
         result
     }
 
-    fn read_accumulator(&self, element: u32) -> Lanes {
+    pub(super) fn read_accumulator(&self, element: u32) -> Lanes {
         match element {
             8 => self
                 .accumulator
@@ -330,18 +315,19 @@ impl Rsp {
         }
     }
 
-    fn compare(&mut self, s: Lanes, t: Lanes, funct: u32) -> Lanes {
+    #[inline(always)]
+    pub(super) fn compare(&mut self, s: Lanes, t: Lanes, comparison: Comparison) -> Lanes {
         let flags = self.vco;
         let mut compare = 0;
         let result = from_fn(|lane| {
             let (a, b) = (s[lane] as i16, t[lane] as i16);
             let carry = flag(flags, lane);
             let not_equal = flag(flags, lane + 8);
-            let condition = match funct {
-                0x20 => a < b || (a == b && carry && not_equal),
-                0x21 => a == b && !not_equal,
-                0x22 => a != b || not_equal,
-                _ => a > b || (a == b && !(carry && not_equal)),
+            let condition = match comparison {
+                Comparison::Less => a < b || (a == b && carry && not_equal),
+                Comparison::Equal => a == b && !not_equal,
+                Comparison::NotEqual => a != b || not_equal,
+                Comparison::GreaterOrEqual => a > b || (a == b && !(carry && not_equal)),
             };
             compare |= u16::from(condition) << lane;
             if condition { s[lane] } else { t[lane] }
@@ -352,7 +338,7 @@ impl Rsp {
         result
     }
 
-    fn clip_low(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn clip_low(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let (flags, extension) = (self.vco, self.vce);
         let mut compare = self.vcc;
         let result = from_fn(|lane| {
@@ -394,7 +380,7 @@ impl Rsp {
         result
     }
 
-    fn clip_high(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn clip_high(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let (mut flags, mut compare, mut extension) = (0, 0, 0);
         let result = from_fn(|lane| {
             let (a, b) = (i32::from(s[lane] as i16), i32::from(t[lane] as i16));
@@ -428,7 +414,7 @@ impl Rsp {
         result
     }
 
-    fn clip_ones(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn clip_ones(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let mut compare = 0;
         let result = from_fn(|lane| {
             let (a, b) = (i32::from(s[lane] as i16), i32::from(t[lane] as i16));
@@ -449,7 +435,7 @@ impl Rsp {
         result
     }
 
-    fn merge(&mut self, s: Lanes, t: Lanes) -> Lanes {
+    pub(super) fn merge(&mut self, s: Lanes, t: Lanes) -> Lanes {
         let compare = self.vcc;
         let result = from_fn(|lane| {
             if flag(compare, lane) {
@@ -463,43 +449,57 @@ impl Rsp {
         result
     }
 
-    fn bitwise(&mut self, s: Lanes, t: Lanes, operation: fn(u16, u16) -> u16) -> Lanes {
+    pub(super) fn bitwise(
+        &mut self,
+        s: Lanes,
+        t: Lanes,
+        operation: impl Fn(u16, u16) -> u16,
+    ) -> Lanes {
         let result = from_fn(|lane| operation(s[lane], t[lane]));
         self.set_low(result);
         result
     }
 
-    fn single_lane(&mut self, i: Instruction, element: u32, vd: usize, t: Lanes) -> Lanes {
-        let source = self.vpr[i.rt()].0[(element & 7) as usize];
-        let lane = i.rd() & 7;
-        let mut result = self.vpr[vd].0;
-        result[lane] = match i.funct() {
-            0x33 => t[lane],
-            0x32 | 0x36 => {
-                self.div_in = Some(source);
-                self.div_out
-            }
-            funct => {
-                let input = match (funct & 1 != 0, self.div_in.take()) {
-                    (true, Some(high)) => (i32::from(high) << 16) | i32::from(source),
-                    _ => i32::from(source as i16),
-                };
-                let output = reciprocal(input, funct >= 0x34);
-                self.div_out = (output >> 16) as u16;
-                output as u16
-            }
-        };
+    pub(super) fn single_lane(&mut self, d: &Decoded, t: Lanes, value: u16) -> Lanes {
+        let mut result = self.vpr[d.sa()].0;
+        result[d.rd() & 7] = value;
         self.set_low(t);
         result
+    }
+
+    pub(super) fn divide_high(&mut self, d: &Decoded, t: Lanes) -> Lanes {
+        self.div_in = Some(self.divide_source(d));
+        self.single_lane(d, t, self.div_out)
+    }
+
+    pub(super) fn divide(&mut self, d: &Decoded, t: Lanes, low: bool, square_root: bool) -> Lanes {
+        let source = self.divide_source(d);
+        let input = match (low, self.div_in.take()) {
+            (true, Some(high)) => (i32::from(high) << 16) | i32::from(source),
+            _ => i32::from(source as i16),
+        };
+        let output = reciprocal(input, square_root);
+        self.div_out = (output >> 16) as u16;
+        self.single_lane(d, t, output as u16)
+    }
+
+    fn divide_source(&self, d: &Decoded) -> u16 {
+        self.vpr[d.rt()].0[(d.element & 7) as usize]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Bus, RamSize, bus::tests::test_rom, rsp::decode::decode};
 
-    fn op(funct: u32, vd: u32, vs: u32, vt: u32, element: u32) -> Instruction {
-        Instruction(0x4A00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | funct)
+    fn op(funct: u32, vd: u32, vs: u32, vt: u32, element: u32) -> u32 {
+        0x4A00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | funct
+    }
+
+    fn execute(rsp: &mut Rsp, word: u32) {
+        let mut bus = Bus::new(&test_rom(), RamSize::Base);
+        rsp.execute(&mut bus, &decode(word), 0, 4);
     }
 
     fn lanes(values: &[u16]) -> Lanes {
@@ -516,7 +516,7 @@ mod tests {
     }
 
     fn run(rsp: &mut Rsp, funct: u32) -> Lanes {
-        rsp.compute(op(funct, 3, 1, 2, 0));
+        execute(rsp, op(funct, 3, 1, 2, 0));
         rsp.vpr[3].0
     }
 
@@ -536,6 +536,12 @@ mod tests {
     }
 
     #[test]
+    fn builds_the_broadcast_table() {
+        assert_eq!(broadcast_sources(), BROADCAST);
+        assert_eq!(BROADCAST[3], [1, 1, 3, 3, 5, 5, 7, 7]);
+    }
+
+    #[test]
     fn broadcasts_the_selected_elements() {
         let mut rsp = unit(&[], &[0, 1, 2, 3, 4, 5, 6, 7]);
         for (element, expected) in [
@@ -545,7 +551,7 @@ mod tests {
             (5, [1, 1, 1, 1, 5, 5, 5, 5]),
             (12, [4; 8]),
         ] {
-            rsp.compute(op(0x2A, 3, 1, 2, element));
+            execute(&mut rsp, op(0x2A, 3, 1, 2, element));
 
             assert_eq!(rsp.vpr[3].0, expected, "e{element}");
         }
@@ -642,7 +648,7 @@ mod tests {
         assert_eq!(run(&mut rsp, 0x02), lanes(&[1, 0xFFFF]));
 
         let mut rsp = rsp_with_accumulator(&[0, -0x1_0000]);
-        rsp.compute(op(0x0A, 3, 4, 2, 0));
+        execute(&mut rsp, op(0x0A, 3, 4, 2, 0));
 
         assert_eq!(rsp.vpr[3].0, lanes(&[0, 0xFFFF]));
     }
@@ -708,7 +714,7 @@ mod tests {
     fn reads_each_accumulator_slice() {
         for (element, expected) in [(8, 0x1234), (9, 0x5678), (10, 0x9ABC), (0, 0)] {
             let mut rsp = rsp_with_accumulator(&[0x1234_5678_9ABC]);
-            rsp.compute(op(0x1D, 3, 1, 2, element));
+            execute(&mut rsp, op(0x1D, 3, 1, 2, element));
 
             assert_eq!(rsp.vpr[3].0[0], expected);
         }
@@ -780,7 +786,7 @@ mod tests {
         let mut rsp = unit(&[], &[10, 11, 12, 13, 14, 15, 16, 17]);
         rsp.vpr[3] = Vector([9; 8]);
 
-        rsp.compute(op(0x33, 3, 5, 2, 0));
+        execute(&mut rsp, op(0x33, 3, 5, 2, 0));
 
         assert_eq!(rsp.vpr[3].0, [9, 9, 9, 9, 9, 15, 9, 9]);
         assert_eq!(low_accumulator(&rsp), [10, 11, 12, 13, 14, 15, 16, 17]);
@@ -799,7 +805,7 @@ mod tests {
             (0x36, 3, 13),
             (0x31, 5, 14),
         ] {
-            rsp.compute(op(funct, 3, lane, 2, element));
+            execute(&mut rsp, op(funct, 3, lane, 2, element));
         }
 
         assert_eq!(

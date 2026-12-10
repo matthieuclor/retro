@@ -49,8 +49,8 @@ struct Registers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bus {
     rdram: Vec<u8>,
-    dmem: Vec<u8>,
-    imem: Vec<u8>,
+    dmem: Box<[u8; RSP_MEMORY_SIZE]>,
+    imem: Box<[u8; RSP_MEMORY_SIZE]>,
     pif: Pif,
     save: Option<Save>,
     cartridge: Vec<u8>,
@@ -71,8 +71,8 @@ impl Bus {
     pub fn new(rom: &Rom, ram: RamSize) -> Self {
         Self {
             rdram: vec![0; ram.bytes()],
-            dmem: vec![0; RSP_MEMORY_SIZE],
-            imem: vec![0; RSP_MEMORY_SIZE],
+            dmem: Box::new([0; RSP_MEMORY_SIZE]),
+            imem: Box::new([0; RSP_MEMORY_SIZE]),
             pif: Pif::default(),
             save: None,
             cartridge: rom.data().to_vec(),
@@ -230,8 +230,8 @@ impl Bus {
     fn read_mapped<const N: usize>(&self, address: u32) -> [u8; N] {
         match decode(address) {
             Target::Rdram(offset) => copy(&self.rdram, offset),
-            Target::Dmem(offset) => copy(&self.dmem, offset),
-            Target::Imem(offset) => copy(&self.imem, offset),
+            Target::Dmem(offset) => copy(&self.dmem[..], offset),
+            Target::Imem(offset) => copy(&self.imem[..], offset),
             Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
             Target::PifRam(offset) => copy(&self.pif.ram, offset),
             Target::CartridgeSave(offset) => {
@@ -259,8 +259,8 @@ impl Bus {
     fn write_mapped<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         match decode(address) {
             Target::Rdram(offset) => paste(&mut self.rdram, offset, &bytes),
-            Target::Dmem(offset) => paste(&mut self.dmem, offset, &bytes),
-            Target::Imem(offset) => paste(&mut self.imem, offset, &bytes),
+            Target::Dmem(offset) => paste(&mut self.dmem[..], offset, &bytes),
+            Target::Imem(offset) => paste(&mut self.imem[..], offset, &bytes),
             Target::PifRam(offset) => {
                 paste(&mut self.pif.ram, offset, &bytes);
                 self.pif.written(offset, N);
