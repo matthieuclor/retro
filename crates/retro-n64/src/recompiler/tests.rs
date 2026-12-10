@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use wasmi::{
-    Caller, Linker, Memory, MemoryType, Module, Nullable, Ref, RefType, Store, Table, TableType,
-    TypedFunc,
+    Caller, Func, Linker, Memory, MemoryType, Module, Nullable, Ref, RefType, Store, Table,
+    TableType,
 };
 
 use super::*;
@@ -16,6 +16,10 @@ const CODE_BASE: usize = 0x1000;
 const DIRECTORY_BASE: usize = 0x4000;
 const FUNCTIONS_BASE: usize = 0x1_0000;
 const RDRAM_BASE: usize = 0x10_0000;
+const RSP_BASE: usize = 0x2000;
+const LENGTH_BASE: usize = 0x2FF0;
+const DMEM_BASE: usize = 0x3000;
+const ENTRIES_BASE: usize = RDRAM_BASE;
 const PAGES: u32 = 0xA0;
 const BASE: u32 = 0x8000_0400;
 const NOP: u32 = 0;
@@ -24,28 +28,96 @@ const SP_STATUS: u32 = 0x0404_0010;
 const MI_INTERRUPT: u32 = 0x0430_0008;
 const HANDLER: [u32; 4] = [0x401A_7000, 0x275A_0004, 0x409A_7000, 0x4200_0018];
 
-type Block = TypedFunc<(i32, i32, i32, i32, i32, i32, i32, i32), i32>;
+type Arguments = (i32, i32, i32, i32, i32, i32, i32, i32);
 
-#[derive(Default, Clone)]
-struct Counters {
-    calls: Rc<Cell<u32>>,
-    released: Rc<Cell<u32>>,
+#[derive(Clone, Copy)]
+struct Host {
+    rsp: *mut Rsp,
+    bus: *mut Bus,
+    bytes: *mut u8,
+    entries: *mut u64,
+    capacity: usize,
+    length: *mut u32,
 }
 
-struct Interpreter {
+struct Data {
+    cpu: Cpu,
+    host: Host,
+}
+
+impl Host {
+    fn export(&self, data: &mut [u8]) {
+        let rsp = unsafe { &*self.rsp };
+        let image = rsp.image();
+        data[RSP_BASE..RSP_BASE + image.len()].copy_from_slice(&image);
+        let bytes = unsafe { std::slice::from_raw_parts(self.bytes, crate::dmem::SIZE) };
+        data[DMEM_BASE..DMEM_BASE + bytes.len()].copy_from_slice(bytes);
+        let length = unsafe { *self.length };
+        let entries = unsafe { std::slice::from_raw_parts(self.entries, length as usize) };
+        for (chunk, entry) in data[ENTRIES_BASE..]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(entries)
+        {
+            *chunk = entry.to_le_bytes();
+        }
+        data[LENGTH_BASE..LENGTH_BASE + 4].copy_from_slice(&length.to_le_bytes());
+    }
+
+    fn import(&self, data: &[u8]) {
+        let rsp = unsafe { &mut *self.rsp };
+        rsp.restore_image(&data[RSP_BASE..]);
+        let bytes = unsafe { std::slice::from_raw_parts_mut(self.bytes, crate::dmem::SIZE) };
+        bytes.copy_from_slice(&data[DMEM_BASE..DMEM_BASE + bytes.len()]);
+        let length = u32::from_le_bytes(data[LENGTH_BASE..LENGTH_BASE + 4].try_into().unwrap());
+        let count = (length as usize).min(self.capacity);
+        let entries = unsafe { std::slice::from_raw_parts_mut(self.entries, count) };
+        for (entry, chunk) in entries
+            .iter_mut()
+            .zip(data[ENTRIES_BASE..].as_chunks::<8>().0)
+        {
+            *entry = u64::from_le_bytes(*chunk);
+        }
+        unsafe { *self.length = length };
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Counters {
+    pub calls: Rc<Cell<u32>>,
+    pub rsp_calls: Rc<Cell<u32>>,
+    pub compiled: Rc<Cell<u32>>,
+    pub refuse: Rc<Cell<bool>>,
+    pub released: Rc<Cell<u32>>,
+}
+
+pub(super) struct Interpreter {
     engine: wasmi::Engine,
-    store: Store<Cpu>,
-    linker: Linker<Cpu>,
+    store: Store<Data>,
+    linker: Linker<Data>,
     memory: Memory,
     table: Table,
-    functions: Vec<Block>,
+    functions: Vec<Func>,
     counters: Counters,
 }
 
 impl Interpreter {
-    fn new(counters: Counters) -> Self {
+    pub(super) fn new(counters: Counters) -> Self {
         let engine = wasmi::Engine::default();
-        let mut store = Store::new(&engine, Cpu::boot(BASE));
+        let host = Host {
+            rsp: std::ptr::null_mut(),
+            bus: std::ptr::null_mut(),
+            bytes: std::ptr::null_mut(),
+            entries: std::ptr::null_mut(),
+            capacity: 0,
+            length: std::ptr::null_mut(),
+        };
+        let data = Data {
+            cpu: Cpu::boot(BASE),
+            host,
+        };
+        let mut store = Store::new(&engine, data);
         let memory = Memory::new(&mut store, MemoryType::new(PAGES, None)).unwrap();
         let null = Ref::null(RefType::Func);
         let table = Table::new(&mut store, TableType::new(RefType::Func, 1, None), null).unwrap();
@@ -56,14 +128,31 @@ impl Interpreter {
             .func_wrap(
                 "env",
                 FLOAT,
-                move |mut caller: Caller<'_, Cpu>, cpu: i32, word: i32| {
+                move |mut caller: Caller<'_, Data>, cpu: i32, word: i32| {
                     let range = cpu as usize..cpu as usize + IMAGE_SIZE;
                     let image = memory.data(&caller)[range.clone()].to_vec();
-                    caller.data_mut().restore(&image);
-                    let fault = Recompiler::float(caller.data_mut(), word as u32);
-                    let image = caller.data().image();
+                    caller.data_mut().cpu.restore(&image);
+                    let fault = Recompiler::float(&mut caller.data_mut().cpu, word as u32);
+                    let image = caller.data().cpu.image();
                     memory.data_mut(&mut caller)[range].copy_from_slice(&image);
                     fault as i32
+                },
+            )
+            .unwrap();
+        linker
+            .func_wrap(
+                "env",
+                RSP,
+                move |mut caller: Caller<'_, Data>, _rsp: i32, _bus: i32, word: i32, pc: i32| {
+                    let host = caller.data().host;
+                    host.import(memory.data(&caller));
+                    Recompiler::rsp(
+                        unsafe { &mut *host.rsp },
+                        unsafe { &mut *host.bus },
+                        word as u32,
+                        pc as u32,
+                    );
+                    host.export(memory.data_mut(&mut caller));
                 },
             )
             .unwrap();
@@ -81,6 +170,10 @@ impl Interpreter {
 
 impl Engine for Interpreter {
     fn compile(&mut self, module: &[u8]) -> Option<u32> {
+        if self.counters.refuse.get() {
+            return None;
+        }
+        self.counters.compiled.set(self.counters.compiled.get() + 1);
         let module = Module::new(&self.engine, module).unwrap();
         let instance = self
             .linker
@@ -89,7 +182,7 @@ impl Engine for Interpreter {
         let function = instance.get_func(&self.store, EXPORT).unwrap();
         let reference = Ref::Func(Nullable::Val(function));
         self.table.grow(&mut self.store, 1, reference).unwrap();
-        self.functions.push(function.typed(&self.store).unwrap());
+        self.functions.push(function);
         Some(self.functions.len() as u32)
     }
 
@@ -127,12 +220,47 @@ impl Engine for Interpreter {
             fences as i32,
         );
         let used = self.functions[function as usize - 1]
+            .typed::<Arguments, i32>(&self.store)
+            .unwrap()
             .call(&mut self.store, arguments)
             .unwrap();
         let data = self.memory.data(&self.store);
         machine.cpu.restore(&data[CPU_BASE..CPU_BASE + IMAGE_SIZE]);
         rdram.copy_from_slice(&data[RDRAM_BASE..RDRAM_BASE + length]);
         used as u32
+    }
+
+    fn call_rsp(&mut self, function: u32, entry: u32, machine: RspMachine<'_>, budget: u32) -> u64 {
+        self.counters
+            .rsp_calls
+            .set(self.counters.rsp_calls.get() + 1);
+        let host = Host {
+            rsp: &raw mut *machine.rsp,
+            bus: machine.bus,
+            bytes: machine.bytes,
+            entries: machine.entries,
+            capacity: machine.capacity,
+            length: machine.length,
+        };
+        self.store.data_mut().host = host;
+        host.export(self.memory.data_mut(&mut self.store));
+        let arguments = (
+            RSP_BASE as i32,
+            0,
+            DMEM_BASE as i32,
+            ENTRIES_BASE as i32,
+            LENGTH_BASE as i32,
+            machine.stride as i32,
+            budget as i32,
+            entry as i32,
+        );
+        let result = self.functions[function as usize - 1]
+            .typed::<Arguments, i64>(&self.store)
+            .unwrap()
+            .call(&mut self.store, arguments)
+            .unwrap();
+        host.import(self.memory.data(&self.store));
+        result as u64
     }
 }
 
@@ -208,7 +336,7 @@ fn rsp_state(console: &Console) -> RspState {
     RspState {
         gpr: (0..32).map(|index| console.rsp().gpr(index)).collect(),
         vpr: (0..32).map(|index| console.rsp().vpr(index)).collect(),
-        dmem: (0..0x1000).map(|address| bus.dmem_byte(address)).collect(),
+        dmem: bus.dmem().to_vec(),
         pcs: bus.rsp_pc(),
         registers: [SP_STATUS, MI_INTERRUPT].map(|address| bus.read_u32(address)),
     }
@@ -219,6 +347,15 @@ fn compare(program: &[u32], cycles: u64) -> (Console, Counters) {
 }
 
 fn compare_with_microcode(program: &[u32], microcode: &[u32], cycles: u64) -> (Console, Counters) {
+    compare_with_counters(program, microcode, cycles, Counters::default())
+}
+
+fn compare_with_counters(
+    program: &[u32],
+    microcode: &[u32],
+    cycles: u64,
+    counters: Counters,
+) -> (Console, Counters) {
     let prepare = |console: &mut Console| {
         for (index, word) in HANDLER.iter().enumerate() {
             console.bus_mut().write_u32(4 * index as u32, *word);
@@ -231,7 +368,6 @@ fn compare_with_microcode(program: &[u32], microcode: &[u32], cycles: u64) -> (C
     let mut interpreted = console(program);
     prepare(&mut interpreted);
     interpreted.run(cycles);
-    let counters = Counters::default();
     let mut recompiler = Recompiler::new(Box::new(Interpreter::new(counters.clone())));
     let mut compiled = console(program);
     prepare(&mut compiled);
@@ -699,6 +835,7 @@ fn leads_the_rsp_while_compiled_code_runs() {
     let (_, counters) = compare_with_microcode(&program, &microcode_loop(0x4003_2000), 20_000);
 
     assert!(counters.calls.get() > 0);
+    assert!(counters.rsp_calls.get() > 0);
 }
 
 #[test]
@@ -713,14 +850,36 @@ fn rewinds_the_rsp_when_the_cpu_reaches_it() {
         NOP,
     ]);
 
-    compare_with_microcode(&program, &microcode_loop(NOP), 8_000);
+    let (_, counters) = compare_with_microcode(&program, &microcode_loop(NOP), 8_000);
+
+    assert!(counters.rsp_calls.get() > 0);
 }
 
 #[test]
 fn fast_forwards_while_the_rsp_runs_to_its_break() {
     let mut program = start_rsp().to_vec();
     program.extend(idle(4));
-    compare_with_microcode(&program, &microcode_loop(0x0000_000D), 8_000);
+    let (_, counters) = compare_with_microcode(&program, &microcode_loop(0x0000_000D), 8_000);
+
+    assert!(counters.rsp_calls.get() > 0);
+}
+
+#[test]
+fn keeps_the_rsp_running_while_the_cpu_spins_uncompiled() {
+    let mut program = start_rsp().to_vec();
+    program.extend(idle(4));
+    let counters = Counters::default();
+    counters.refuse.set(true);
+
+    let (compiled, _) = compare_with_counters(
+        &program,
+        &microcode_loop(0x4003_2000),
+        8_000,
+        counters.clone(),
+    );
+
+    assert_eq!(counters.compiled.get(), 0);
+    assert!(compiled.rsp().gpr(1) > 0);
 }
 
 #[test]

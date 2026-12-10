@@ -4,16 +4,26 @@ mod vector;
 
 pub use vector::Vector;
 
+pub(crate) use compute::BROADCAST;
+pub(crate) use decode::{Decoded, Op, decode};
+
 use compute::{
     Comparison, clamp_low, clamp_signed, clamp_unsigned, doubled, high, low, low_product, middle,
     mixed, mixed_swapped, rounded,
 };
-use decode::{DecodeCache, Decoded, Op};
+use decode::DecodeCache;
 
-use crate::Bus;
+use crate::{Bus, dmem::Dmem};
 
 const LINK: usize = 31;
 const PC_MASK: u32 = 0xFFC;
+
+pub(crate) const GPR_OFFSET: u32 = std::mem::offset_of!(Rsp, gpr) as u32;
+pub(crate) const VPR_OFFSET: u32 = std::mem::offset_of!(Rsp, vpr) as u32;
+pub(crate) const ACCUMULATOR_OFFSET: u32 = std::mem::offset_of!(Rsp, accumulator) as u32;
+pub(crate) const VCO_OFFSET: u32 = std::mem::offset_of!(Rsp, vco) as u32;
+pub(crate) const VCC_OFFSET: u32 = std::mem::offset_of!(Rsp, vcc) as u32;
+pub(crate) const VCE_OFFSET: u32 = std::mem::offset_of!(Rsp, vce) as u32;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rsp {
@@ -58,11 +68,55 @@ impl Rsp {
     }
 
     pub fn run(&mut self, bus: &mut Bus, steps: u64) -> u64 {
-        self.execute_steps(bus, steps, false)
+        self.interpret(bus, steps, false).0
     }
 
-    pub(crate) fn lead(&mut self, bus: &mut Bus, steps: u64) -> u64 {
-        self.execute_steps(bus, steps, true)
+    #[cfg(test)]
+    pub(crate) fn image(&self) -> Vec<u8> {
+        let mut image = vec![0; std::mem::size_of::<Self>()];
+        let mut put = |offset: u32, bytes: &[u8]| {
+            image[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+        };
+        for (index, value) in self.gpr.iter().enumerate() {
+            put(GPR_OFFSET + 4 * index as u32, &value.to_le_bytes());
+        }
+        for (index, lane) in self.vpr.iter().flat_map(|vector| vector.0).enumerate() {
+            put(VPR_OFFSET + 2 * index as u32, &lane.to_le_bytes());
+        }
+        for (index, value) in self.accumulator.iter().enumerate() {
+            put(ACCUMULATOR_OFFSET + 8 * index as u32, &value.to_le_bytes());
+        }
+        put(VCO_OFFSET, &self.vco.to_le_bytes());
+        put(VCC_OFFSET, &self.vcc.to_le_bytes());
+        put(VCE_OFFSET, &[self.vce]);
+        image
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_image(&mut self, image: &[u8]) {
+        let take = |offset: u32, length: usize| &image[offset as usize..offset as usize + length];
+        for (index, value) in self.gpr.iter_mut().enumerate() {
+            *value = u32::from_le_bytes(take(GPR_OFFSET + 4 * index as u32, 4).try_into().unwrap());
+        }
+        for (index, vector) in self.vpr.iter_mut().enumerate() {
+            for (lane, value) in vector.0.iter_mut().enumerate() {
+                let offset = VPR_OFFSET + 16 * index as u32 + 2 * lane as u32;
+                *value = u16::from_le_bytes(take(offset, 2).try_into().unwrap());
+            }
+        }
+        for (index, value) in self.accumulator.iter_mut().enumerate() {
+            let offset = ACCUMULATOR_OFFSET + 8 * index as u32;
+            *value = i64::from_le_bytes(take(offset, 8).try_into().unwrap());
+        }
+        self.vco = u16::from_le_bytes(take(VCO_OFFSET, 2).try_into().unwrap());
+        self.vcc = u16::from_le_bytes(take(VCC_OFFSET, 2).try_into().unwrap());
+        self.vce = take(VCE_OFFSET, 1)[0];
+    }
+
+    pub(crate) fn assist(&mut self, bus: &mut Bus, word: u32, pc: u32) {
+        let decoded = self.cache.get(pc, word);
+        self.execute(bus, &decoded, pc, (pc + 4) & PC_MASK);
+        self.gpr[0] = 0;
     }
 
     pub(crate) fn snapshot(&self, bus: &Bus) -> Snapshot {
@@ -91,13 +145,14 @@ impl Rsp {
         bus.set_rsp_pcs(snapshot.pcs.0, snapshot.pcs.1);
     }
 
-    fn execute_steps(&mut self, bus: &mut Bus, steps: u64, lead: bool) -> u64 {
+    pub(crate) fn interpret(&mut self, bus: &mut Bus, steps: u64, lead: bool) -> (u64, bool) {
         let (mut pc, mut next) = bus.rsp_pc();
-        let mut executed = 0;
+        let (mut executed, mut stopped) = (0, false);
         while executed < steps {
             let decoded = self.cache.get(pc, bus.imem_word(pc));
             let sync = matches!(decoded.op, Op::Break | Op::Mtc0);
             if lead && (sync || decoded.op == Op::Mfc0) {
+                stopped = true;
                 break;
             }
             let branch = self.execute(bus, &decoded, pc, next);
@@ -105,11 +160,12 @@ impl Rsp {
             (pc, next) = (next, branch.unwrap_or(next + 4) & PC_MASK);
             executed += 1;
             if sync {
+                stopped = true;
                 break;
             }
         }
         bus.set_rsp_pcs(pc, next);
-        executed
+        (executed, stopped)
     }
 
     fn execute(&mut self, bus: &mut Bus, d: &Decoded, pc: u32, delay_slot: u32) -> Option<u32> {
@@ -117,29 +173,13 @@ impl Rsp {
         let rt = self.gpr[d.rt()];
         let immediate = d.immediate;
         let branch = |taken: bool| taken.then(|| delay_slot.wrapping_add(immediate));
-        let address = rs.wrapping_add(immediate);
         match d.op {
-            Op::Nop | Op::Vnop => {}
-            Op::Sll => self.gpr[d.rd()] = rt << d.sa(),
-            Op::Srl => self.gpr[d.rd()] = rt >> d.sa(),
-            Op::Sra => self.gpr[d.rd()] = ((rt as i32) >> d.sa()) as u32,
-            Op::Sllv => self.gpr[d.rd()] = rt << (rs & 31),
-            Op::Srlv => self.gpr[d.rd()] = rt >> (rs & 31),
-            Op::Srav => self.gpr[d.rd()] = ((rt as i32) >> (rs & 31)) as u32,
             Op::Jr => return Some(rs),
             Op::Jalr => {
                 self.gpr[d.rd()] = link(pc);
                 return Some(rs);
             }
             Op::Break => bus.rsp_break(),
-            Op::Addu => self.gpr[d.rd()] = rs.wrapping_add(rt),
-            Op::Subu => self.gpr[d.rd()] = rs.wrapping_sub(rt),
-            Op::And => self.gpr[d.rd()] = rs & rt,
-            Op::Or => self.gpr[d.rd()] = rs | rt,
-            Op::Xor => self.gpr[d.rd()] = rs ^ rt,
-            Op::Nor => self.gpr[d.rd()] = !(rs | rt),
-            Op::Slt => self.gpr[d.rd()] = u32::from((rs as i32) < (rt as i32)),
-            Op::Sltu => self.gpr[d.rd()] = u32::from(rs < rt),
             Op::Bltz => return branch((rs as i32) < 0),
             Op::Bgez => return branch((rs as i32) >= 0),
             Op::Bltzal => {
@@ -159,6 +199,33 @@ impl Rsp {
             Op::Bne => return branch(rs != rt),
             Op::Blez => return branch(rs as i32 <= 0),
             Op::Bgtz => return branch(rs as i32 > 0),
+            Op::Mfc0 => self.gpr[d.rt()] = bus.read_u32(immediate),
+            Op::Mtc0 => bus.write_u32(immediate, rt),
+            _ => self.compute(bus.dmem_mut(), d),
+        }
+        None
+    }
+
+    fn compute(&mut self, dmem: &mut Dmem, d: &Decoded) {
+        let rs = self.gpr[d.rs()];
+        let rt = self.gpr[d.rt()];
+        let immediate = d.immediate;
+        let address = rs.wrapping_add(immediate);
+        match d.op {
+            Op::Sll => self.gpr[d.rd()] = rt << d.sa(),
+            Op::Srl => self.gpr[d.rd()] = rt >> d.sa(),
+            Op::Sra => self.gpr[d.rd()] = ((rt as i32) >> d.sa()) as u32,
+            Op::Sllv => self.gpr[d.rd()] = rt << (rs & 31),
+            Op::Srlv => self.gpr[d.rd()] = rt >> (rs & 31),
+            Op::Srav => self.gpr[d.rd()] = ((rt as i32) >> (rs & 31)) as u32,
+            Op::Addu => self.gpr[d.rd()] = rs.wrapping_add(rt),
+            Op::Subu => self.gpr[d.rd()] = rs.wrapping_sub(rt),
+            Op::And => self.gpr[d.rd()] = rs & rt,
+            Op::Or => self.gpr[d.rd()] = rs | rt,
+            Op::Xor => self.gpr[d.rd()] = rs ^ rt,
+            Op::Nor => self.gpr[d.rd()] = !(rs | rt),
+            Op::Slt => self.gpr[d.rd()] = u32::from((rs as i32) < (rt as i32)),
+            Op::Sltu => self.gpr[d.rd()] = u32::from(rs < rt),
             Op::Addiu => self.gpr[d.rt()] = address,
             Op::Slti => self.gpr[d.rt()] = u32::from((rs as i32) < (immediate as i32)),
             Op::Sltiu => self.gpr[d.rt()] = u32::from(rs < immediate),
@@ -166,43 +233,41 @@ impl Rsp {
             Op::Ori => self.gpr[d.rt()] = rs | immediate,
             Op::Xori => self.gpr[d.rt()] = rs ^ immediate,
             Op::Lui => self.gpr[d.rt()] = immediate,
-            Op::Mfc0 => self.gpr[d.rt()] = bus.read_u32(immediate),
-            Op::Mtc0 => bus.write_u32(immediate, rt),
-            Op::Lb => self.gpr[d.rt()] = load(bus, address, 1) as i8 as u32,
-            Op::Lh => self.gpr[d.rt()] = load(bus, address, 2) as i16 as u32,
-            Op::Lw => self.gpr[d.rt()] = load(bus, address, 4),
-            Op::Lbu => self.gpr[d.rt()] = load(bus, address, 1),
-            Op::Lhu => self.gpr[d.rt()] = load(bus, address, 2),
-            Op::Sb => store(bus, address, rt, 1),
-            Op::Sh => store(bus, address, rt, 2),
-            Op::Sw => store(bus, address, rt, 4),
+            Op::Lb => self.gpr[d.rt()] = load(dmem, address, 1) as i8 as u32,
+            Op::Lh => self.gpr[d.rt()] = load(dmem, address, 2) as i16 as u32,
+            Op::Lw => self.gpr[d.rt()] = load(dmem, address, 4),
+            Op::Lbu => self.gpr[d.rt()] = load(dmem, address, 1),
+            Op::Lhu => self.gpr[d.rt()] = load(dmem, address, 2),
+            Op::Sb => store(dmem, address, rt, 1),
+            Op::Sh => store(dmem, address, rt, 2),
+            Op::Sw => store(dmem, address, rt, 4),
             Op::Mfc2 => self.move_from_vector(d),
             Op::Cfc2 => self.move_from_control(d),
             Op::Mtc2 => self.move_to_vector(d),
             Op::Ctc2 => self.move_to_control(d),
-            Op::Lbv => self.load_bytes(bus, d, address, 1),
-            Op::Lsv => self.load_bytes(bus, d, address, 2),
-            Op::Llv => self.load_bytes(bus, d, address, 4),
-            Op::Ldv => self.load_bytes(bus, d, address, 8),
-            Op::Lqv => self.load_quad(bus, d, address),
-            Op::Lrv => self.load_rest(bus, d, address),
-            Op::Lpv => self.load_packed(bus, d, address, 1, 8),
-            Op::Luv => self.load_packed(bus, d, address, 1, 7),
-            Op::Lhv => self.load_packed(bus, d, address, 2, 7),
-            Op::Lfv => self.load_fourth(bus, d, address),
-            Op::Ltv => self.load_transposed(bus, d, address),
-            Op::Sbv => self.store_bytes(bus, d, address, 1),
-            Op::Ssv => self.store_bytes(bus, d, address, 2),
-            Op::Slv => self.store_bytes(bus, d, address, 4),
-            Op::Sdv => self.store_bytes(bus, d, address, 8),
-            Op::Sqv => self.store_quad(bus, d, address),
-            Op::Srv => self.store_rest(bus, d, address),
-            Op::Spv => self.store_packed(bus, d, address, true),
-            Op::Suv => self.store_packed(bus, d, address, false),
-            Op::Shv => self.store_half(bus, d, address),
-            Op::Sfv => self.store_fourth(bus, d, address),
-            Op::Swv => self.store_wrapped(bus, d, address),
-            Op::Stv => self.store_transposed(bus, d, address),
+            Op::Lbv => self.load_bytes(dmem, d, address, 1),
+            Op::Lsv => self.load_bytes(dmem, d, address, 2),
+            Op::Llv => self.load_bytes(dmem, d, address, 4),
+            Op::Ldv => self.load_bytes(dmem, d, address, 8),
+            Op::Lqv => self.load_quad(dmem, d, address),
+            Op::Lrv => self.load_rest(dmem, d, address),
+            Op::Lpv => self.load_packed(dmem, d, address, 1, 8),
+            Op::Luv => self.load_packed(dmem, d, address, 1, 7),
+            Op::Lhv => self.load_packed(dmem, d, address, 2, 7),
+            Op::Lfv => self.load_fourth(dmem, d, address),
+            Op::Ltv => self.load_transposed(dmem, d, address),
+            Op::Sbv => self.store_bytes(dmem, d, address, 1),
+            Op::Ssv => self.store_bytes(dmem, d, address, 2),
+            Op::Slv => self.store_bytes(dmem, d, address, 4),
+            Op::Sdv => self.store_bytes(dmem, d, address, 8),
+            Op::Sqv => self.store_quad(dmem, d, address),
+            Op::Srv => self.store_rest(dmem, d, address),
+            Op::Spv => self.store_packed(dmem, d, address, true),
+            Op::Suv => self.store_packed(dmem, d, address, false),
+            Op::Shv => self.store_half(dmem, d, address),
+            Op::Sfv => self.store_fourth(dmem, d, address),
+            Op::Swv => self.store_wrapped(dmem, d, address),
+            Op::Stv => self.store_transposed(dmem, d, address),
             Op::Vmulf => self.vector(d, |r, s, t| r.multiply(s, t, false, rounded, clamp_signed)),
             Op::Vmulu => self.vector(d, |r, s, t| {
                 r.multiply(s, t, false, rounded, clamp_unsigned)
@@ -250,8 +315,8 @@ impl Rsp {
             Op::Vrsq => self.vector(d, |r, _, t| r.divide(d, t, false, true)),
             Op::Vrsql => self.vector(d, |r, _, t| r.divide(d, t, true, true)),
             Op::Vreserved => self.vector(d, |r, s, t| r.reserved(s, t)),
+            _ => {}
         }
-        None
     }
 }
 
@@ -259,16 +324,16 @@ fn link(pc: u32) -> u32 {
     (pc + 8) & PC_MASK
 }
 
-fn load(bus: &Bus, address: u32, size: u32) -> u32 {
+fn load(dmem: &Dmem, address: u32, size: u32) -> u32 {
     (0..size).fold(0, |value, offset| {
-        (value << 8) | u32::from(bus.dmem_byte(address.wrapping_add(offset)))
+        (value << 8) | u32::from(dmem.byte(address.wrapping_add(offset)))
     })
 }
 
-fn store(bus: &mut Bus, address: u32, value: u32, size: u32) {
+fn store(dmem: &mut Dmem, address: u32, value: u32, size: u32) {
     for offset in 0..size {
         let shift = 8 * (size - 1 - offset);
-        bus.set_dmem_byte(address.wrapping_add(offset), (value >> shift) as u8);
+        dmem.set_byte(address.wrapping_add(offset), (value >> shift) as u8);
     }
 }
 

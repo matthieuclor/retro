@@ -9,6 +9,7 @@ Most emulators are native programs ported to the browser afterwards. In WebAssem
 retro takes the opposite approach. Each console is written for the browser from the start:
 
 - the CPU recompiles hot code to WebAssembly modules, compiled to native code by the browser
+- the RSP recompiles its microcode to WebAssembly too, vector instructions included as wasm SIMD
 - the RDP renders on its own thread, in parallel with the CPU and the RSP, and waits only for the memory pages they share
 - vector units use wasm SIMD (`simd128`), with SSE and NEON for native builds
 - the emulator runs in a Web Worker, with threads through `SharedArrayBuffer`
@@ -35,7 +36,7 @@ The roadmap for the N64:
 7. Audio, controllers and saves
 8. Browser frontend: Web Worker, OffscreenCanvas, AudioWorklet, Gamepad API
 9. RDP on its own thread, synchronized per memory page
-10. MIPS to WebAssembly recompiler
+10. MIPS to WebAssembly recompiler, for the CPU and the RSP
 11. Game compatibility
 
 ## Approach

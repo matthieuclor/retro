@@ -13,20 +13,91 @@ const SHARED_LIMITS: [u8; 5] = [3, 0, 0x80, 0x80, 0x04];
 const FUNCTION_REFERENCE: u8 = 0x70;
 const FUNCTION_EXPORT: u8 = 0x00;
 const EMPTY_BLOCK: u8 = 0x40;
-const PARAMETERS: u32 = 8;
+const SIMD_PREFIX: u8 = 0xFD;
 const BLOCK_TYPE: u8 = 0;
 const HELPER_TYPE: u8 = 1;
-const HELPER_PARAMETERS: u32 = 2;
 const HELPER: u32 = 0;
 const BLOCK: u8 = 1;
 
 pub const EXPORT: &str = "run";
 pub const FLOAT: &str = "float";
+pub const RSP: &str = "rsp";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    parameters: u32,
+    result: Value,
+    helper: &'static str,
+    helper_parameters: u32,
+    helper_result: Option<Value>,
+}
+
+pub const CPU_SHAPE: Shape = Shape {
+    parameters: 8,
+    result: Value::I32,
+    helper: FLOAT,
+    helper_parameters: 2,
+    helper_result: Some(Value::I32),
+};
+
+pub const RSP_SHAPE: Shape = Shape {
+    parameters: 8,
+    result: Value::I64,
+    helper: RSP,
+    helper_parameters: 4,
+    helper_result: None,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
     I32 = 0x7F,
     I64 = 0x7E,
+    V128 = 0x7B,
+}
+
+pub mod simd {
+    pub const I16X8_SPLAT: u32 = 0x10;
+    pub const I16X8_EQ: u32 = 0x2D;
+    pub const I16X8_NE: u32 = 0x2E;
+    pub const I16X8_LT_S: u32 = 0x2F;
+    pub const I16X8_LT_U: u32 = 0x30;
+    pub const I16X8_GT_S: u32 = 0x31;
+    pub const I16X8_GE_S: u32 = 0x35;
+    pub const I16X8_GE_U: u32 = 0x36;
+    pub const I32X4_LT_S: u32 = 0x39;
+    pub const I32X4_GT_S: u32 = 0x3B;
+    pub const V128_NOT: u32 = 0x4D;
+    pub const V128_AND: u32 = 0x4E;
+    pub const V128_ANDNOT: u32 = 0x4F;
+    pub const V128_OR: u32 = 0x50;
+    pub const V128_XOR: u32 = 0x51;
+    pub const V128_BITSELECT: u32 = 0x52;
+    pub const I16X8_BITMASK: u32 = 0x84;
+    pub const I16X8_NARROW_I32X4_S: u32 = 0x85;
+    pub const I16X8_NARROW_I32X4_U: u32 = 0x86;
+    pub const I16X8_EXTEND_LOW_I8X16_U: u32 = 0x89;
+    pub const I16X8_SHL: u32 = 0x8B;
+    pub const I16X8_SHR_S: u32 = 0x8C;
+    pub const I16X8_ADD: u32 = 0x8E;
+    pub const I16X8_SUB: u32 = 0x91;
+    pub const I16X8_SUB_SAT_S: u32 = 0x92;
+    pub const I32X4_EXTEND_LOW_I16X8_S: u32 = 0xA7;
+    pub const I32X4_EXTEND_HIGH_I16X8_S: u32 = 0xA8;
+    pub const I32X4_EXTEND_LOW_I16X8_U: u32 = 0xA9;
+    pub const I32X4_EXTEND_HIGH_I16X8_U: u32 = 0xAA;
+    pub const I32X4_SHR_U: u32 = 0xAD;
+    pub const I32X4_ADD: u32 = 0xAE;
+    pub const I32X4_SUB: u32 = 0xB1;
+    pub const I32X4_MUL: u32 = 0xB5;
+    pub const I32X4_EXTMUL_LOW_I16X8_S: u32 = 0xBC;
+    pub const I32X4_EXTMUL_HIGH_I16X8_S: u32 = 0xBD;
+    pub const I32X4_EXTMUL_LOW_I16X8_U: u32 = 0xBE;
+    pub const I32X4_EXTMUL_HIGH_I16X8_U: u32 = 0xBF;
+    pub const I64X2_EXTEND_LOW_I32X4_S: u32 = 0xC7;
+    pub const I64X2_EXTEND_HIGH_I32X4_S: u32 = 0xC8;
+    pub const I64X2_SHL: u32 = 0xCB;
+    pub const I64X2_SHR_S: u32 = 0xCC;
+    pub const I64X2_ADD: u32 = 0xCE;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +133,9 @@ pub enum Op {
     I32Ne,
     I32LtS,
     I32LtU,
+    I32GtS,
+    I32LeS,
+    I32GeS,
     I64Eqz,
     I64Eq,
     I64Ne,
@@ -75,7 +149,9 @@ pub enum Op {
     I32Sub,
     I32And,
     I32Or,
+    I32Xor,
     I32Shl,
+    I32ShrS,
     I32ShrU,
     I32Rotl,
     I32Rotr,
@@ -100,19 +176,44 @@ pub enum Op {
     I64ExtendI32S,
     I64ExtendI32U,
     I32Extend16S,
+    I32Load16S(u32),
+    Simd(u32),
+    V128Load(u32),
+    V128Store(u32),
+    V128Load64Zero(u32),
+    V128Const([u8; 16]),
+    I8x16Shuffle([u8; 16]),
+    I16x8ExtractLaneU(u8),
+    I16x8ReplaceLane(u8),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
+    shape: Shape,
     locals: Vec<Value>,
     body: Vec<u8>,
     depth: u32,
 }
 
+impl Default for Function {
+    fn default() -> Self {
+        Self::new(CPU_SHAPE)
+    }
+}
+
 impl Function {
+    pub fn new(shape: Shape) -> Self {
+        Self {
+            shape,
+            locals: Vec::new(),
+            body: Vec::new(),
+            depth: 0,
+        }
+    }
+
     pub fn local(&mut self, value: Value) -> u32 {
         self.locals.push(value);
-        PARAMETERS + self.locals.len() as u32 - 1
+        self.shape.parameters + self.locals.len() as u32 - 1
     }
 
     pub fn emit(&mut self, op: Op) -> &mut Self {
@@ -132,11 +233,15 @@ impl Function {
     pub fn module(&self, shared: bool) -> Vec<u8> {
         let mut module = MAGIC.to_vec();
         let mut types = vec![2];
-        for parameters in [PARAMETERS, HELPER_PARAMETERS] {
+        let shape = self.shape;
+        for (parameters, result) in [
+            (shape.parameters, Some(shape.result)),
+            (shape.helper_parameters, shape.helper_result),
+        ] {
             types.push(FUNCTION_TYPE);
             unsigned(&mut types, parameters);
             types.extend((0..parameters).map(|_| Value::I32 as u8));
-            types.extend([1, Value::I32 as u8]);
+            types.extend(result.map_or(vec![0], |value| vec![1, value as u8]));
         }
         section(&mut module, TYPE_SECTION, types);
         let mut imports = vec![3];
@@ -152,7 +257,7 @@ impl Function {
         name(&mut imports, "table");
         imports.extend([TABLE_IMPORT, FUNCTION_REFERENCE, 0, 0]);
         name(&mut imports, "env");
-        name(&mut imports, FLOAT);
+        name(&mut imports, shape.helper);
         imports.extend([FUNCTION_IMPORT, HELPER_TYPE]);
         section(&mut module, IMPORT_SECTION, imports);
         section(&mut module, FUNCTION_SECTION, vec![1, BLOCK_TYPE]);
@@ -233,6 +338,9 @@ fn encode(out: &mut Vec<u8>, op: Op) {
         Op::I32Ne => out.push(0x47),
         Op::I32LtS => out.push(0x48),
         Op::I32LtU => out.push(0x49),
+        Op::I32GtS => out.push(0x4A),
+        Op::I32LeS => out.push(0x4C),
+        Op::I32GeS => out.push(0x4E),
         Op::I64Eqz => out.push(0x50),
         Op::I64Eq => out.push(0x51),
         Op::I64Ne => out.push(0x52),
@@ -250,7 +358,9 @@ fn encode(out: &mut Vec<u8>, op: Op) {
         Op::I32RemU => out.push(0x70),
         Op::I32And => out.push(0x71),
         Op::I32Or => out.push(0x72),
+        Op::I32Xor => out.push(0x73),
         Op::I32Shl => out.push(0x74),
+        Op::I32ShrS => out.push(0x75),
         Op::I32ShrU => out.push(0x76),
         Op::I32Rotl => out.push(0x77),
         Op::I32Rotr => out.push(0x78),
@@ -271,7 +381,45 @@ fn encode(out: &mut Vec<u8>, op: Op) {
         Op::I64ExtendI32S => out.push(0xAC),
         Op::I64ExtendI32U => out.push(0xAD),
         Op::I32Extend16S => out.push(0xC1),
+        Op::I32Load16S(offset) => memory(out, 0x2E, 1, offset),
+        Op::Simd(opcode) => simd(out, opcode),
+        Op::V128Load(offset) => {
+            simd(out, 0x00);
+            unsigned(out, 0);
+            unsigned(out, offset);
+        }
+        Op::V128Store(offset) => {
+            simd(out, 0x0B);
+            unsigned(out, 0);
+            unsigned(out, offset);
+        }
+        Op::V128Load64Zero(offset) => {
+            simd(out, 0x5D);
+            unsigned(out, 0);
+            unsigned(out, offset);
+        }
+        Op::V128Const(bytes) => {
+            simd(out, 0x0C);
+            out.extend(bytes);
+        }
+        Op::I8x16Shuffle(lanes) => {
+            simd(out, 0x0D);
+            out.extend(lanes);
+        }
+        Op::I16x8ExtractLaneU(lane) => {
+            simd(out, 0x19);
+            out.push(lane);
+        }
+        Op::I16x8ReplaceLane(lane) => {
+            simd(out, 0x1A);
+            out.push(lane);
+        }
     }
+}
+
+fn simd(out: &mut Vec<u8>, opcode: u32) {
+    out.push(SIMD_PREFIX);
+    unsigned(out, opcode);
 }
 
 fn immediate(out: &mut Vec<u8>, opcode: u8, value: u32) {

@@ -102,7 +102,7 @@ impl Console {
                 self.step();
             }
             if self.cpu.spinning() {
-                self.fast_forward(limit);
+                self.fast_forward(limit, recompiler.as_deref_mut());
             }
         }
     }
@@ -147,8 +147,8 @@ impl Console {
         let budget = self.bus.cycles_to_next_event().min(limit - self.cycles);
         let steps = self.rsp_steps(budget);
         let snapshot = self.rsp.snapshot(&self.bus);
-        self.bus.record_dmem();
-        let led = self.rsp.lead(&mut self.bus, steps);
+        self.bus.dmem_mut().record();
+        let led = recompiler.run_rsp(&mut self.rsp, &mut self.bus, steps, true);
         let horizon = if led == steps {
             budget
         } else {
@@ -173,11 +173,11 @@ impl Console {
         let used = self.cycles - start;
         let needed = self.rsp_steps(used);
         if needed < led {
-            self.bus.rewind_dmem();
+            self.bus.dmem_mut().rewind();
             self.rsp.restore(&snapshot, &mut self.bus);
             self.rsp.run(&mut self.bus, needed);
         }
-        self.bus.settle_dmem();
+        self.bus.dmem_mut().settle();
         self.rsp_phase = self.phase_after(used);
         used > 0
     }
@@ -200,7 +200,7 @@ impl Console {
         self.cycles += cycles;
     }
 
-    fn fast_forward(&mut self, limit: u64) {
+    fn fast_forward(&mut self, limit: u64, mut recompiler: Option<&mut Recompiler>) {
         let budget = self.idle_budget(limit.saturating_sub(self.cycles));
         let interrupt = self.bus.interrupt_pending();
         let mut cycles = 0;
@@ -209,15 +209,18 @@ impl Console {
                 self.rsp_phase = self.phase_after(budget - cycles);
                 cycles = budget;
             } else {
-                cycles += self.run_rsp(budget - cycles);
+                cycles += self.run_rsp(budget - cycles, recompiler.as_deref_mut());
             }
         }
         self.skip(cycles);
     }
 
-    fn run_rsp(&mut self, cycles: u64) -> u64 {
+    fn run_rsp(&mut self, cycles: u64, recompiler: Option<&mut Recompiler>) -> u64 {
         let steps = self.rsp_steps(cycles);
-        let executed = self.rsp.run(&mut self.bus, steps);
+        let executed = match recompiler {
+            Some(recompiler) => recompiler.run_rsp(&mut self.rsp, &mut self.bus, steps, false),
+            None => self.rsp.run(&mut self.bus, steps),
+        };
         let used = if executed == steps {
             cycles
         } else {

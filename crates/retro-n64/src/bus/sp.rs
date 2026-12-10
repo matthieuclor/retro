@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use super::{Bus, mi};
+use crate::dmem::Dmem;
 
 const MEM_ADDR: usize = 0;
 const DRAM_ADDR: usize = 1;
@@ -16,6 +17,7 @@ const OFFSET_MASK: u32 = 0xFFF;
 const DRAM_MASK: u32 = 0x00FF_FFF8;
 const LENGTH_READBACK: u32 = 0xFF8;
 const PC_MASK: u32 = 0xFFC;
+const GRANULE_SHIFT: usize = 6;
 
 pub const HALTED: u32 = 1;
 pub const BROKE: u32 = 1 << 1;
@@ -34,8 +36,6 @@ pub struct Sp {
     semaphore: Cell<bool>,
     pc: u32,
     next_pc: u32,
-    journaling: bool,
-    journal: Vec<(u16, u8)>,
 }
 
 impl Default for Sp {
@@ -50,8 +50,6 @@ impl Default for Sp {
             semaphore: Cell::new(false),
             pc: 0,
             next_pc: 4,
-            journaling: false,
-            journal: Vec::new(),
         }
     }
 }
@@ -107,6 +105,10 @@ impl Bus {
         }
     }
 
+    pub(crate) fn imem(&self) -> &[u8] {
+        &self.imem[..]
+    }
+
     pub(crate) fn imem_word(&self, pc: u32) -> u32 {
         let offset = (pc & PC_MASK) as usize;
         u32::from_be_bytes([
@@ -117,31 +119,17 @@ impl Bus {
         ])
     }
 
-    pub(crate) fn dmem_byte(&self, address: u32) -> u8 {
-        self.dmem[(address & OFFSET_MASK) as usize]
+    pub(crate) fn take_imem_written(&mut self) -> u64 {
+        std::mem::take(&mut self.imem_written)
     }
 
-    pub(crate) fn set_dmem_byte(&mut self, address: u32, value: u8) {
-        let offset = (address & OFFSET_MASK) as usize;
-        if self.sp.journaling {
-            self.sp.journal.push((offset as u16, self.dmem[offset]));
-        }
-        self.dmem[offset] = value;
+    #[cfg(test)]
+    pub(crate) fn dmem(&self) -> &Dmem {
+        &self.dmem
     }
 
-    pub(crate) fn record_dmem(&mut self) {
-        self.sp.journaling = true;
-    }
-
-    pub(crate) fn rewind_dmem(&mut self) {
-        for (offset, value) in self.sp.journal.drain(..).rev() {
-            self.dmem[usize::from(offset)] = value;
-        }
-    }
-
-    pub(crate) fn settle_dmem(&mut self) {
-        self.sp.journaling = false;
-        self.sp.journal.clear();
+    pub(crate) fn dmem_mut(&mut self) -> &mut Dmem {
+        &mut self.dmem
     }
 
     fn write_sp_status(&mut self, value: u32) {
@@ -182,7 +170,7 @@ impl Bus {
                 let local = ((memory + offset) & OFFSET_MASK) as usize;
                 let ram = (dram + offset) as usize;
                 let sp_memory = if bank == 0 {
-                    &mut self.dmem
+                    &mut *self.dmem
                 } else {
                     &mut self.imem
                 };
@@ -194,6 +182,8 @@ impl Bus {
             }
             if !to_sp {
                 self.touch(dram as usize, length as usize);
+            } else if bank != 0 {
+                self.imem_written |= granules(memory as usize, length as usize);
             }
             memory = (memory + length) & OFFSET_MASK;
             dram = (dram + length + skip) & DRAM_MASK;
@@ -202,6 +192,12 @@ impl Bus {
         self.sp.dram_addr = dram.wrapping_sub(skip) & DRAM_MASK;
         self.sp.skip = skip;
     }
+}
+
+pub(super) fn granules(offset: usize, length: usize) -> u64 {
+    let first = offset >> GRANULE_SHIFT;
+    let last = (offset + length - 1) >> GRANULE_SHIFT;
+    (first..=last).fold(0, |mask, granule| mask | 1 << (granule % 64))
 }
 
 fn toggle(state: u32, bit: u32, clear: bool, set: bool) -> u32 {
@@ -291,6 +287,8 @@ mod tests {
         assert_eq!(bus.read_u32(SP), 0x1008);
         assert_eq!(bus.read_u32(SP + 4), 0x2018);
         assert_eq!(bus.read_u32(SP + 8), 0x0080_0FF8);
+        assert_eq!(bus.take_imem_written(), 1 << 63 | 1);
+        assert_eq!(bus.take_imem_written(), 0);
     }
 
     #[test]
@@ -380,31 +378,11 @@ mod tests {
     #[test]
     fn reads_imem_words_and_wraps_dmem_bytes() {
         let mut bus = bus();
-        bus.write_u32(0x0400_1004, 0x0102_0304);
+        bus.write_u32(0x0400_1084, 0x0102_0304);
+        bus.dmem_mut().set_byte(0x1003, 0xAB);
 
-        bus.set_dmem_byte(0x1003, 0xAB);
-
-        assert_eq!(bus.imem_word(0x1004), 0x0102_0304);
-        assert_eq!(bus.dmem_byte(0x0003), 0xAB);
-    }
-
-    #[test]
-    fn rewinds_the_dmem_writes_it_recorded() {
-        let mut bus = bus();
-        bus.set_dmem_byte(0x10, 1);
-
-        bus.record_dmem();
-        bus.set_dmem_byte(0x10, 2);
-        bus.set_dmem_byte(0x10, 3);
-        bus.set_dmem_byte(0x11, 4);
-        bus.rewind_dmem();
-        bus.settle_dmem();
-        bus.set_dmem_byte(0x12, 5);
-        bus.rewind_dmem();
-
-        assert_eq!(
-            [0x10, 0x11, 0x12].map(|address| bus.dmem_byte(address)),
-            [1, 0, 5]
-        );
+        assert_eq!(bus.imem_word(0x1084), 0x0102_0304);
+        assert_eq!(bus.take_imem_written(), 1 << 2);
+        assert_eq!(bus.dmem().byte(0x0003), 0xAB);
     }
 }

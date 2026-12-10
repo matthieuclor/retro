@@ -1,4 +1,4 @@
-use retro_n64::{Cpu, Recompiler};
+use retro_n64::{Bus, Cpu, Recompiler, Rsp};
 
 use crate::{Emulator, Status};
 
@@ -79,4 +79,9 @@ pub extern "C" fn retro_field_rate(handle: *mut Emulator) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_jit_float(cpu: *mut Cpu, word: u32) -> u32 {
     Recompiler::float(unsafe { &mut *cpu }, word)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_jit_rsp(rsp: *mut Rsp, bus: *mut Bus, word: u32, pc: u32) {
+    Recompiler::rsp(unsafe { &mut *rsp }, unsafe { &mut *bus }, word, pc);
 }

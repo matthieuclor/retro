@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use retro_n64::{Cpu, Engine, Machine};
+use retro_n64::{Bus, Cpu, Engine, Machine, Rsp, RspMachine};
 
 type Block = extern "C" fn(
     *mut Cpu,
@@ -12,6 +12,9 @@ type Block = extern "C" fn(
     u32,
     *const Cell<u64>,
 ) -> u32;
+
+type RspBlock =
+    extern "C" fn(*mut Rsp, *mut Bus, *mut u8, *mut u64, *mut u32, u32, u32, u32) -> u64;
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -42,6 +45,20 @@ impl Engine for Browser {
             budget,
             entry,
             machine.fences.as_ptr(),
+        )
+    }
+
+    fn call_rsp(&mut self, function: u32, entry: u32, machine: RspMachine<'_>, budget: u32) -> u64 {
+        let block = unsafe { std::mem::transmute::<usize, RspBlock>(function as usize) };
+        block(
+            machine.rsp,
+            machine.bus,
+            machine.bytes,
+            machine.entries,
+            machine.length,
+            machine.stride,
+            budget,
+            entry,
         )
     }
 

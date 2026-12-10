@@ -1,13 +1,14 @@
+mod rsp;
 mod translate;
 mod wasm;
 
-pub use wasm::{EXPORT, FLOAT};
+pub use wasm::{EXPORT, FLOAT, RSP};
 
 use translate::{ENTRY_BITS, Translation};
 
 use std::cell::Cell;
 
-use crate::{Bus, Cpu, bus::CODE_PAGE_SHIFT, physical_address};
+use crate::{Bus, Cpu, Rsp, bus::CODE_PAGE_SHIFT, physical_address};
 
 #[cfg(not(test))]
 const THRESHOLD: u8 = u8::MAX;
@@ -19,6 +20,11 @@ const PAGE_ENTRIES: usize = 2 * SLOTS;
 const NO_PAGE: u32 = 0;
 const EMPTY: u32 = 0;
 const REJECTED: u32 = u32::MAX;
+const RSP_CHUNK: u64 = 4096;
+const BUDGET_MASK: u64 = 0xFFFF_FFFF;
+const PC_SHIFT: u32 = 32;
+const NEXT_SHIFT: u32 = 48;
+const STOP_SHIFT: u32 = 63;
 
 pub struct Machine<'a> {
     pub cpu: &'a mut Cpu,
@@ -29,10 +35,21 @@ pub struct Machine<'a> {
     pub fences: &'a [Cell<u64>],
 }
 
+pub struct RspMachine<'a> {
+    pub rsp: &'a mut Rsp,
+    pub bus: *mut Bus,
+    pub bytes: *mut u8,
+    pub entries: *mut u64,
+    pub capacity: usize,
+    pub length: *mut u32,
+    pub stride: u32,
+}
+
 pub trait Engine {
     fn compile(&mut self, module: &[u8]) -> Option<u32>;
     fn release(&mut self, function: u32);
     fn call(&mut self, function: u32, entry: u32, machine: Machine<'_>, budget: u32) -> u32;
+    fn call_rsp(&mut self, function: u32, entry: u32, machine: RspMachine<'_>, budget: u32) -> u64;
 
     fn shares_memory(&self) -> bool {
         false
@@ -52,6 +69,7 @@ pub struct Recompiler {
     lengths: Vec<u8>,
     hits: Vec<u8>,
     free: Vec<u32>,
+    rsp: rsp::Code,
 }
 
 impl Recompiler {
@@ -63,11 +81,60 @@ impl Recompiler {
             lengths: vec![0; PAGE_ENTRIES],
             hits: vec![0; PAGE_ENTRIES],
             free: Vec::new(),
+            rsp: rsp::Code::default(),
         }
     }
 
     pub fn float(cpu: &mut Cpu, word: u32) -> u32 {
         u32::from(cpu.compute_float(word))
+    }
+
+    pub fn rsp(rsp: &mut Rsp, bus: &mut Bus, word: u32, pc: u32) {
+        rsp.assist(bus, word, pc);
+    }
+
+    pub(crate) fn run_rsp(&mut self, rsp: &mut Rsp, bus: &mut Bus, steps: u64, lead: bool) -> u64 {
+        let written = bus.take_imem_written();
+        self.rsp.select(written, bus.imem());
+        let mut executed = 0;
+        while executed < steps {
+            let remaining = steps - executed;
+            let (pc, next) = bus.rsp_pc();
+            let compiled = (next == (pc + 4) & rsp::PC_MASK)
+                .then(|| self.rsp.lookup(pc, &mut *self.engine))
+                .flatten();
+            let Some(code) = compiled.filter(|code| u64::from(code.length) <= remaining) else {
+                let quota = if compiled.is_some() { remaining } else { 1 };
+                let (count, stopped) = rsp.interpret(bus, quota, lead);
+                executed += count;
+                if stopped {
+                    break;
+                }
+                continue;
+            };
+            let budget = remaining.min(RSP_CHUNK) as u32;
+            let journal = bus.dmem_mut().journal(budget as usize);
+            let machine = RspMachine {
+                rsp: &mut *rsp,
+                bus: &raw mut *bus,
+                bytes: journal.bytes,
+                entries: journal.entries,
+                capacity: journal.capacity,
+                length: journal.length,
+                stride: journal.stride,
+            };
+            let result = self
+                .engine
+                .call_rsp(code.function, code.entry, machine, budget);
+            let pc = (result >> PC_SHIFT) as u32 & rsp::PC_MASK;
+            let next = (result >> NEXT_SHIFT) as u32 & rsp::PC_MASK;
+            bus.set_rsp_pcs(pc, next);
+            executed += u64::from(budget) - (result & BUDGET_MASK);
+            if result >> STOP_SHIFT != 0 {
+                break;
+            }
+        }
+        executed
     }
 
     pub(crate) fn run(&mut self, cpu: &mut Cpu, bus: &mut Bus, budget: u64) -> Progress {
@@ -200,6 +267,7 @@ impl Drop for Recompiler {
         for page in 0..self.directory.len() {
             self.invalidate(page);
         }
+        self.rsp.release(&mut *self.engine);
     }
 }
 

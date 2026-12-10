@@ -24,7 +24,9 @@ use si::Si;
 use sp::Sp;
 use vi::Vi;
 
-use crate::{Controller, ControllerPak, Frame, Rdp, Rom, Save, rdp::Footprint, rdram::Rdram};
+use crate::{
+    Controller, ControllerPak, Frame, Rdp, Rom, Save, dmem::Dmem, rdp::Footprint, rdram::Rdram,
+};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
 pub(crate) const CODE_PAGE_SHIFT: u32 = 12;
@@ -51,8 +53,9 @@ struct Registers {
 
 pub struct Bus {
     rdram: Rdram,
-    dmem: Box<[u8; RSP_MEMORY_SIZE]>,
+    dmem: Dmem,
     imem: Box<[u8; RSP_MEMORY_SIZE]>,
+    imem_written: u64,
     pif: Pif,
     save: Option<Save>,
     cartridge: Vec<u8>,
@@ -76,8 +79,9 @@ impl Bus {
     pub fn new(rom: &Rom, ram: RamSize) -> Self {
         Self {
             rdram: Rdram::new(ram.bytes()),
-            dmem: Box::new([0; RSP_MEMORY_SIZE]),
+            dmem: Dmem::default(),
             imem: Box::new([0; RSP_MEMORY_SIZE]),
+            imem_written: 0,
             pif: Pif::default(),
             save: None,
             cartridge: rom.data().to_vec(),
@@ -314,7 +318,10 @@ impl Bus {
                 self.touch(offset, N);
             }
             Target::Dmem(offset) => paste(&mut self.dmem[..], offset, &bytes),
-            Target::Imem(offset) => paste(&mut self.imem[..], offset, &bytes),
+            Target::Imem(offset) => {
+                paste(&mut self.imem[..], offset, &bytes);
+                self.imem_written |= sp::granules(offset, N);
+            }
             Target::PifRam(offset) => {
                 paste(&mut self.pif.ram, offset, &bytes);
                 self.pif.written(offset, N);

@@ -12,7 +12,7 @@ pub enum Comparison {
     GreaterOrEqual,
 }
 
-const BROADCAST: [[usize; 8]; 16] = broadcast_sources();
+pub(crate) const BROADCAST: [[usize; 8]; 16] = broadcast_sources();
 
 const fn broadcast_sources() -> [[usize; 8]; 16] {
     let mut table = [[0; 8]; 16];
