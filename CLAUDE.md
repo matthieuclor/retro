@@ -16,6 +16,8 @@ cargo web                                      # build retro-web to target/wasm3
 bin/web                                        # cargo web, then wasm-opt -O3 into crates/retro-web/www/retro_web.wasm
 cargo run --release -p retro-n64 --example bench -- <rom> [fields] [window]   # native ms/field and frame hash per window
 node crates/retro-web/bench.mjs <rom> [fields] [window]                       # same measure on the wasm build (after bin/web)
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release -p retro-n64 --example bench
+xctrace record --template 'Time Profiler' --output bench.trace --launch -- target/release/examples/bench <rom> 900 900   # samples carry source lines and inlined frames
 foreman start -f Procfile.dev                  # runs bin/web on change (watchexec) and bin/serve on http://localhost:8000/ (COOP/COEP headers)
 cargo fmt --all
 cargo audit

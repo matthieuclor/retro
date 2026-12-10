@@ -112,6 +112,10 @@ impl Cpu {
         }
     }
 
+    pub fn spinning(&self) -> bool {
+        self.spinning
+    }
+
     pub fn idle(&self, bus: &Bus) -> bool {
         self.spinning
             && !self.cop0.interrupt_pending()

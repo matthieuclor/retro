@@ -59,6 +59,7 @@ impl Console {
         self.bus.drain_audio()
     }
 
+    #[inline]
     pub fn step(&mut self) {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         self.cpu.step(&mut self.bus);
@@ -67,6 +68,7 @@ impl Console {
         self.rsp_cycle();
     }
 
+    #[inline]
     fn rsp_cycle(&mut self) {
         self.rsp_phase += RSP_STEPS;
         if self.rsp_phase >= CPU_STEPS {
@@ -76,7 +78,16 @@ impl Console {
     }
 
     fn advance(&mut self, limit: u64) {
-        self.step();
+        let fields = self.bus.fields();
+        while self.cycles < limit && self.bus.fields() == fields {
+            self.step();
+            if self.cpu.spinning() {
+                self.fast_forward(limit);
+            }
+        }
+    }
+
+    fn fast_forward(&mut self, limit: u64) {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         if !self.cpu.idle(&self.bus) {
             return;
@@ -115,10 +126,7 @@ impl Console {
     }
 
     pub fn run_frame(&mut self) {
-        let fields = self.bus.fields();
-        while self.bus.fields() == fields {
-            self.advance(u64::MAX);
-        }
+        self.advance(u64::MAX);
     }
 
     pub fn run(&mut self, cycles: u64) {
@@ -287,6 +295,16 @@ mod tests {
         assert_eq!(console.rsp().gpr(2), 9);
         assert_eq!(console.bus().register(Interface::Mi, 2), 1);
         assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
+        assert_eq!(console.cycles, 10);
+    }
+
+    #[test]
+    fn executes_a_spin_loop_that_does_work_in_its_delay_slot() {
+        let mut console = console(&[LOOP, 0x2508_0001]);
+
+        console.run(10);
+
+        assert_eq!(console.cpu().gpr(8), 5);
         assert_eq!(console.cycles, 10);
     }
 

@@ -57,10 +57,15 @@ const XCONTEXT_VPN2_BITS: u64 = 0x7FF_FFFF;
 const REGION_SHIFT: u32 = 62;
 const XCONTEXT_REGION_SHIFT: u32 = 31;
 
+const COUNT_WRAP: u64 = 1 << 32;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cop0 {
     registers: [u64; 32],
-    half_cycle: bool,
+    ticks: u64,
+    count_origin: u64,
+    random_origin: u64,
+    timer: u64,
 }
 
 impl Cop0 {
@@ -72,15 +77,23 @@ impl Cop0 {
         registers[EPC] = BOOT_EXCEPTION_PC;
         registers[ERROR_EPC] = BOOT_EXCEPTION_PC;
         registers[PRID] = VR4300_PRID;
-        registers[RANDOM] = RANDOM_TOP;
-        Self {
+        let mut cop0 = Self {
             registers,
-            half_cycle: false,
-        }
+            ticks: 0,
+            count_origin: 0,
+            random_origin: 0,
+            timer: 0,
+        };
+        cop0.schedule_timer();
+        cop0
     }
 
     pub fn read(&self, index: usize) -> u64 {
-        self.registers[index]
+        match index {
+            COUNT => self.count(),
+            RANDOM => self.random(),
+            _ => self.registers[index],
+        }
     }
 
     pub fn write(&mut self, index: usize, value: u64) {
@@ -92,15 +105,19 @@ impl Cop0 {
             COMPARE => {
                 self.registers[COMPARE] = value & WORD;
                 self.registers[CAUSE] &= !CAUSE_TIMER;
+                self.schedule_timer();
             }
-            COUNT => self.registers[COUNT] = value & WORD,
+            COUNT => {
+                self.count_origin = (value & WORD).wrapping_sub(self.ticks / 2);
+                self.schedule_timer();
+            }
             INDEX => self.registers[INDEX] = value & INDEX_MASK,
             ENTRY_LO0 | ENTRY_LO1 => self.registers[index] = value & ENTRY_LO_MASK,
             PAGE_MASK => self.registers[PAGE_MASK] = value & PAGE_MASK_MASK,
             ENTRY_HI => self.registers[ENTRY_HI] = value & ENTRY_HI_MASK,
             WIRED => {
                 self.registers[WIRED] = value & WIRED_MASK;
-                self.registers[RANDOM] = RANDOM_TOP;
+                self.random_origin = self.ticks;
             }
             CONTEXT => {
                 self.registers[CONTEXT] =
@@ -119,34 +136,42 @@ impl Cop0 {
         self.registers[index] = value;
     }
 
+    #[inline]
     pub fn tick(&mut self) {
-        let random = self.registers[RANDOM] & RANDOM_MASK;
-        self.registers[RANDOM] = if random <= self.registers[WIRED] & RANDOM_MASK {
-            RANDOM_TOP
-        } else {
-            random - 1
-        };
-        self.half_cycle = !self.half_cycle;
-        if self.half_cycle {
-            return;
-        }
-        self.registers[COUNT] = (self.registers[COUNT] + 1) & WORD;
-        if self.registers[COUNT] == self.registers[COMPARE] {
+        self.ticks += 1;
+        if self.ticks == self.timer {
             self.registers[CAUSE] |= CAUSE_TIMER;
+            self.schedule_timer();
         }
     }
 
     pub fn ticks_to_timer(&self) -> u64 {
-        let distance = self.registers[COMPARE].wrapping_sub(self.registers[COUNT]) & WORD;
-        2 * distance.saturating_sub(1)
+        2 * self.timer_distance().saturating_sub(1)
     }
 
     pub fn skip(&mut self, ticks: u64) {
-        self.registers[COUNT] = (self.registers[COUNT] + ticks / 2) & WORD;
-        let wired = self.registers[WIRED] & RANDOM_MASK;
-        let span = RANDOM_TOP + 1 - wired;
-        let offset = (RANDOM_TOP - (self.registers[RANDOM] & RANDOM_MASK) + ticks) % span;
-        self.registers[RANDOM] = RANDOM_TOP - offset;
+        self.ticks += ticks;
+    }
+
+    fn count(&self) -> u64 {
+        self.count_origin.wrapping_add(self.ticks / 2) & WORD
+    }
+
+    fn random(&self) -> u64 {
+        let span = RANDOM_TOP + 1 - (self.registers[WIRED] & RANDOM_MASK);
+        RANDOM_TOP - (self.ticks - self.random_origin) % span
+    }
+
+    fn timer_distance(&self) -> u64 {
+        self.registers[COMPARE].wrapping_sub(self.count()) & WORD
+    }
+
+    fn schedule_timer(&mut self) {
+        let distance = match self.timer_distance() {
+            0 => COUNT_WRAP,
+            distance => distance,
+        };
+        self.timer = 2 * (self.ticks / 2 + distance);
     }
 
     pub fn interrupt_pending(&self) -> bool {
@@ -222,6 +247,28 @@ mod tests {
         cop0.write(COMPARE, 10);
 
         assert_eq!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+    }
+
+    #[test]
+    fn reschedules_the_timer_when_count_or_compare_is_written() {
+        let mut cop0 = Cop0::boot();
+        cop0.write(COMPARE, 0x10);
+        cop0.tick();
+        cop0.write(COUNT, 0x0F);
+
+        assert_eq!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+
+        cop0.tick();
+
+        assert_eq!(cop0.read(COUNT), 0x10);
+        assert_ne!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+
+        cop0.write(COMPARE, 0x10);
+        cop0.tick();
+        cop0.tick();
+
+        assert_eq!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+        assert_eq!(cop0.ticks_to_timer(), 2 * (WORD - 1));
     }
 
     #[test]

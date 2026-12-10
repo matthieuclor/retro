@@ -218,7 +218,16 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     fn read<const N: usize>(&self, address: u32) -> [u8; N] {
+        let start = address as usize;
+        match self.rdram.get(start..start + N) {
+            Some(bytes) => bytes.try_into().unwrap_or([0; N]),
+            None => self.read_mapped(address),
+        }
+    }
+
+    fn read_mapped<const N: usize>(&self, address: u32) -> [u8; N] {
         match decode(address) {
             Target::Rdram(offset) => copy(&self.rdram, offset),
             Target::Dmem(offset) => copy(&self.dmem, offset),
@@ -238,7 +247,16 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     fn write<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
+        let start = address as usize;
+        match self.rdram.get_mut(start..start + N) {
+            Some(target) => target.copy_from_slice(&bytes),
+            None => self.write_mapped(address, bytes),
+        }
+    }
+
+    fn write_mapped<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         match decode(address) {
             Target::Rdram(offset) => paste(&mut self.rdram, offset, &bytes),
             Target::Dmem(offset) => paste(&mut self.dmem, offset, &bytes),
