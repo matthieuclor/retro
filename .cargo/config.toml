@@ -1,10 +1,12 @@
 [alias]
 cov = "llvm-cov --workspace --show-missing-lines --fail-under-lines 100"
-web = "build -p retro-web --release --target wasm32-unknown-unknown"
+web = "build -p retro-web --release --target wasm32-wasip1-threads"
 
-[target.wasm32-unknown-unknown]
+[target.wasm32-wasip1-threads]
 rustflags = [
   "-C", "target-feature=+simd128",
   "-C", "link-arg=--export-table",
   "-C", "link-arg=--growable-table",
+  "-C", "link-arg=--initial-memory=67108864",
+  "-C", "link-arg=--max-memory=1073741824",
 ]

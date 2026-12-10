@@ -4,6 +4,7 @@ mod copy;
 mod coverage;
 mod depth;
 mod edge;
+mod footprint;
 mod framebuffer;
 mod lod;
 mod render;
@@ -14,9 +15,12 @@ mod tmem;
 use blender::Shift;
 use combiner::{Combine, Inputs, Rgba};
 use edge::{Clip, Setup};
+pub(crate) use footprint::{Effects, Footprint};
 use framebuffer::{Image, Read};
 use tile::Tile;
 use tmem::{Load, Tmem};
+
+use crate::rdram::Cells;
 
 const ADDRESS_MASK: u32 = 0x00FF_FFFF;
 const ONE_CYCLE: u64 = 0;
@@ -87,7 +91,6 @@ pub struct Rdp {
     primitive_slope: i32,
     latches: Latches,
     hidden: Vec<u8>,
-    written: Vec<framebuffer::Span>,
     texture_image: tile::Image,
     tiles: [Tile; 8],
     tmem: Tmem,
@@ -117,11 +120,7 @@ fn unpack(word: u64) -> Rgba {
 }
 
 impl Rdp {
-    pub fn take_written(&mut self) -> Vec<framebuffer::Span> {
-        std::mem::take(&mut self.written)
-    }
-
-    pub fn push(&mut self, word: u64, rdram: &mut [u8]) -> bool {
+    pub fn push(&mut self, word: u64, rdram: &Cells) -> bool {
         self.pending.push(word);
         let command = (self.pending[0] >> 56) & 0x3F;
         if self.pending.len() < length(command) {
@@ -140,7 +139,6 @@ impl Rdp {
                 };
                 self.draw(&setup, rdram);
             }
-            0x29 => return true,
             0x2A => {
                 self.key_width[1] = field(44, 0xFFF);
                 self.key_width[2] = field(32, 0xFFF);
@@ -194,20 +192,13 @@ impl Rdp {
             0x3C => self.combine = Combine::decode(word),
             0x3D => self.texture_image = tile::Image::decode(word),
             0x3E => self.depth_image = word as u32 & ADDRESS_MASK,
-            0x3F => {
-                self.color_image = Image {
-                    address: word as u32 & ADDRESS_MASK,
-                    width: field(32, 0x3FF) as u32 + 1,
-                    size: field(51, 3) as u32,
-                    format: field(53, 7) as u32,
-                };
-            }
+            0x3F => self.color_image = Image::decode(word),
             _ => {}
         }
-        false
+        true
     }
 
-    fn draw(&mut self, setup: &Setup, rdram: &mut [u8]) {
+    fn draw(&mut self, setup: &Setup, rdram: &Cells) {
         let primitive = edge::walk(setup, &self.clip, self.modes.cycle_type() == COPY);
         self.render(&primitive, rdram);
     }

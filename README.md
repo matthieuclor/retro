@@ -9,7 +9,7 @@ Most emulators are native programs ported to the browser afterwards. In WebAssem
 retro takes the opposite approach. Each console is written for the browser from the start:
 
 - the CPU recompiles hot code to WebAssembly modules, compiled to native code by the browser
-- the graphics chips are emulated with WebGPU compute shaders
+- the RDP renders on its own thread, in parallel with the CPU and the RSP, and waits only for the memory pages they share
 - vector units use wasm SIMD (`simd128`), with SSE and NEON for native builds
 - the emulator runs in a Web Worker, with threads through `SharedArrayBuffer`
 
@@ -22,7 +22,7 @@ Early work. The Nintendo 64 is the first console.
 | Crate | Console | State |
 | --- | --- | --- |
 | `retro-n64` | Nintendo 64 | ROM loading, memory map, high-level boot, VR4300 interpreter (MIPS III, COP0 with the 32-entry TLB and its refill, invalid and modification exceptions, COP1 floating point with rounding modes, FCSR flags and traps, exceptions, timer interrupt), video beam timed by the NTSC, PAL or MPAL video clock, VI interrupt and framebuffer scanout (16 and 32 bits, scaling, interlacing), MI interrupts, PI DMA, SI DMA with the PIF joybus frame, standard controllers, Controller Pak, saves on 4K or 16K EEPROM, 32K, 96K banked or 128K SRAM and 128K FlashRAM, AI DMA with the two-buffer queue, interrupt and DAC rate, RSP scalar core with SP DMA, halt, break and signals, RSP vector unit (every load and store, multiply-accumulate, add, compare, clip, reciprocal and square root), RDP command processor (DPC registers, RDRAM and XBUS command lists, full sync interrupt) with an edge walker (subscanlines, scissor, attribute setup) and a 1-cycle and 2-cycle pipeline (shade, color combiner, chroma key, blender, Z-buffer, coverage, dithering), textures (TMEM loads, tiles with clamp, mirror and mask, perspective correction, bilinear filtering, TLUT, YUV conversion, mip-mapping with LOD, detail and sharpen) plus fill and copy modes. 91 CPU, COP0 and COP1 test ROMs and 49 RSP test ROMs of PeterLemon/N64 pass; 6 ROMs probing undocumented reserved vector opcodes still differ |
-| `retro-web` | Browser | WebAssembly module with a raw ABI (no bindings crate, no imports, `simd128`, optimized by `wasm-opt`) and a demo page: emulation in a Web Worker drawing to an OffscreenCanvas, sound resampled to the output rate and played by an AudioWorklet from a shared ring buffer that also paces the emulation, keyboard and standard gamepads, live performance metrics |
+| `retro-web` | Browser | WebAssembly module for `wasm32-wasip1-threads` with a raw ABI (no bindings crate, a minimal WASI shim, shared memory, the RDP on a second worker, `simd128`, optimized by `wasm-opt`) and a demo page: emulation in a Web Worker drawing to an OffscreenCanvas, sound resampled to the output rate and played by an AudioWorklet from a shared ring buffer that also paces the emulation, keyboard and standard gamepads, live performance metrics |
 
 The roadmap for the N64:
 
@@ -34,7 +34,7 @@ The roadmap for the N64:
 6. Software RDP renderer, the accuracy reference
 7. Audio, controllers and saves
 8. Browser frontend: Web Worker, OffscreenCanvas, AudioWorklet, Gamepad API
-9. RDP on WebGPU compute shaders
+9. RDP on its own thread, synchronized per memory page
 10. MIPS to WebAssembly recompiler
 11. Game compatibility
 

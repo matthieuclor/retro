@@ -4,6 +4,7 @@ use super::super::{
     framebuffer::{Image, Read},
 };
 use super::*;
+use crate::rdram::Cells;
 
 const PRIMITIVE: Stage = Stage {
     rgb: [8, 8, 31, 3],
@@ -252,9 +253,10 @@ fn scales_coverage_and_alpha_together() {
 
 #[test]
 fn reads_the_color_image_when_enabled() {
-    let mut rdram = [0xF8, 0x01, 0, 0];
+    let rdram = [0xF8, 0x01, 0, 0];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
 
     assert_eq!(
         rdp(bit(6)).read(&memory, 0),
@@ -268,9 +270,10 @@ fn reads_the_color_image_when_enabled() {
 
 #[test]
 fn passes_every_pixel_without_depth_compare() {
-    let mut rdram = [0; 32];
+    let rdram = [0; 32];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let mut gradients = gradients();
     let mut count = 4;
 
@@ -313,7 +316,8 @@ fn compares_against_the_depth_buffer() {
     let mut rdram = [0; 32];
     rdram[16] = 0x01;
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let mut gradients = gradients();
     gradients.encoded = 2;
     let mut rdp = rdp(bit(4) | bit(3));
@@ -472,9 +476,10 @@ fn pipelines_the_two_blender_cycles() {
 
 #[test]
 fn writes_color_and_depth() {
-    let mut rdram = [0; 32];
+    let rdram = [0; 32];
     let mut hidden = Vec::new();
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
     let mut gradients = gradients();
     gradients.encoded = 6;
 

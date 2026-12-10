@@ -1,5 +1,6 @@
+use crate::rdram::Cells;
+
 const CLEAN: u8 = 4;
-const SPAN_GAP: usize = 0x1_0000;
 const ADDRESS_MASK: usize = 0x00FF_FFFF;
 const RGBA: u32 = 0;
 const CLAMP: u32 = 0;
@@ -17,76 +18,34 @@ pub struct Image {
     pub format: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl Span {
-    const EMPTY: Self = Self {
-        start: usize::MAX,
-        end: 0,
-    };
-
-    pub fn is_empty(self) -> bool {
-        self.start >= self.end
-    }
-
-    fn distance(self, address: usize) -> usize {
-        if self.is_empty() {
-            SPAN_GAP
-        } else {
-            self.start
-                .saturating_sub(address)
-                .max(address.saturating_sub(self.end))
-        }
-    }
-}
-
 pub struct Memory<'a> {
-    rdram: &'a mut [u8],
+    rdram: &'a Cells,
     hidden: &'a mut Vec<u8>,
-    spans: [Span; 2],
 }
 
 impl<'a> Memory<'a> {
-    pub fn new(rdram: &'a mut [u8], hidden: &'a mut Vec<u8>) -> Self {
+    pub fn new(rdram: &'a Cells, hidden: &'a mut Vec<u8>) -> Self {
         let halves = rdram.len() / 2;
         if hidden.len() != halves {
             hidden.clear();
             hidden.resize(halves, CLEAN);
         }
-        Self {
-            rdram,
-            hidden,
-            spans: [Span::EMPTY; 2],
-        }
-    }
-
-    pub fn written(&self) -> [Span; 2] {
-        self.spans
-    }
-
-    fn mark(&mut self, address: usize, length: usize) {
-        let [first, second] = self.spans;
-        let span = &mut self.spans[usize::from(second.distance(address) < first.distance(address))];
-        span.start = span.start.min(address);
-        span.end = span.end.max(address + length);
+        Self { rdram, hidden }
     }
 
     fn bytes<const N: usize>(&self, address: usize) -> Option<[u8; N]> {
         let address = address & ADDRESS_MASK;
-        self.rdram
-            .get(address..address + N)
-            .map(|bytes| bytes.try_into().unwrap())
+        unsafe { self.rdram.bytes(address..address + N) }.map(|bytes| bytes.try_into().unwrap())
+    }
+
+    fn target(&mut self, address: usize, length: usize) -> Option<&mut [u8]> {
+        unsafe { self.rdram.bytes_mut(address..address + length) }
     }
 
     fn store(&mut self, address: usize, bytes: &[u8]) {
         let address = address & ADDRESS_MASK;
-        if let Some(target) = self.rdram.get_mut(address..address + bytes.len()) {
+        if let Some(target) = self.target(address, bytes.len()) {
             target.copy_from_slice(bytes);
-            self.mark(address, bytes.len());
         }
     }
 
@@ -107,9 +66,8 @@ impl<'a> Memory<'a> {
 
     pub fn copy8(&mut self, address: u32, value: u8) {
         let address = address as usize & ADDRESS_MASK;
-        if address < self.rdram.len() {
-            self.rdram[address] = value;
-            self.mark(address, 1);
+        if let Some([target]) = self.target(address, 1) {
+            *target = value;
             if address & 1 != 0 {
                 self.hidden[address / 2] = CLEAN;
             }
@@ -154,6 +112,15 @@ pub struct Read {
 }
 
 impl Image {
+    pub fn decode(word: u64) -> Self {
+        Self {
+            address: word as u32 & ADDRESS_MASK as u32,
+            width: ((word >> 32) & 0x3FF) as u32 + 1,
+            size: ((word >> 51) & 3) as u32,
+            format: ((word >> 53) & 7) as u32,
+        }
+    }
+
     pub fn fill(&self, memory: &mut Memory, pixel: u32, color: u32) {
         match self.size {
             1 => {

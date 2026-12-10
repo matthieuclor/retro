@@ -6,6 +6,7 @@ use crate::{
         DELAY_SLOT_OFFSET, FCSR_OFFSET, FLOAT_STATUS, FLOAT_USABLE, FPR_OFFSET, FULL_FLOAT,
         GPR_OFFSET, HI_OFFSET, LO_OFFSET, NEXT_PC_OFFSET, PC_OFFSET, STATUS_OFFSET,
     },
+    rdram::PAGE_SHIFT,
 };
 
 const CPU: u32 = 0;
@@ -15,6 +16,8 @@ const DIRECTORY: u32 = 3;
 const FUNCTIONS: u32 = 4;
 const BUDGET: u32 = 5;
 const ENTRY: u32 = 6;
+const FENCES: u32 = 7;
+const FENCE_BYTES: u32 = 8;
 const CHAIN_LEVEL: u32 = 1;
 const DISPATCH_LEVEL: u32 = 2;
 const MAX_BLOCKS: usize = 64;
@@ -243,6 +246,7 @@ pub fn translate(
     page: &[u32],
     ram_size: u32,
     float: Option<bool>,
+    shared: bool,
     compiled: impl Fn(u64) -> bool,
 ) -> Option<Translation> {
     let region = Region::discover(start, page, ram_size, float, compiled)?;
@@ -256,7 +260,7 @@ pub fn translate(
     translator.flush = first.written;
     translator.emit(&region, guard)?;
     Some(Translation {
-        module: translator.function.module(),
+        module: translator.function.module(shared),
         entries: region
             .blocks
             .iter()
@@ -285,13 +289,15 @@ struct Translator {
     condition: u32,
     target: u32,
     next: u32,
+    settled: u32,
 }
 
 impl Translator {
     fn new(ram_size: u32, float: Option<bool>) -> Self {
         let mut function = Function::default();
         let [left32, right32, swap, condition] = [0; 4].map(|_| function.local(Value::I32));
-        let [left64, right64, result, target, next] = [0; 5].map(|_| function.local(Value::I64));
+        let [left64, right64, result, target, next, settled] =
+            [0; 6].map(|_| function.local(Value::I64));
         Self {
             function,
             ram_mask: ram_size - 1,
@@ -312,6 +318,7 @@ impl Translator {
             condition,
             target,
             next,
+            settled,
         }
     }
 
@@ -324,6 +331,11 @@ impl Translator {
 
     fn emit(&mut self, region: &Region<'_>, guard: Option<u64>) -> Option<()> {
         self.blocks = region.blocks.iter().map(|block| block.pc).collect();
+        self.ops(&[
+            Op::LocalGet(FENCES),
+            Op::I64Load(0),
+            Op::LocalSet(self.settled),
+        ]);
         if let Some(expected) = guard {
             self.ops(&[
                 Op::LocalGet(CPU),
@@ -453,6 +465,7 @@ impl Translator {
             Op::LocalGet(function),
             Op::I32Const((1 << ENTRY_BITS) - 1),
             Op::I32And,
+            Op::LocalGet(FENCES),
             Op::LocalGet(function),
             Op::I32Const(ENTRY_BITS as i32),
             Op::I32ShrU,
@@ -1125,12 +1138,25 @@ impl Translator {
             Op::I32Or,
         ]);
         self.bail_if(bail);
+        let pages = (self.ram_mask + 1) >> PAGE_SHIFT;
+        let table = FENCE_BYTES * if store { pages + 1 } else { 1 };
         self.ops(&[
             Op::LocalGet(narrow),
             Op::I32Const(self.ram_mask as i32),
             Op::I32And,
             Op::LocalSet(narrow),
+            Op::LocalGet(self.settled),
+            Op::LocalGet(FENCES),
+            Op::LocalGet(narrow),
+            Op::I32Const(PAGE_SHIFT as i32),
+            Op::I32ShrU,
+            Op::I32Const(3),
+            Op::I32Shl,
+            Op::I32Add,
+            Op::I64Load(table),
+            Op::I64LtU,
         ]);
+        self.bail_if(bail);
         if store {
             self.ops(&[
                 Op::LocalGet(CODE),

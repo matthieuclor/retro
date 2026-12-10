@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { jitImports } from "./www/jit.js";
+import { createMemory, threadSpawner, wasiImports } from "./www/wasi.js";
 
 const WASM = new URL("www/retro_web.wasm", import.meta.url);
+const THREAD = new URL("www/thread.js", import.meta.url);
 const FNV_OFFSET = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 
@@ -12,8 +15,20 @@ if (!path) {
 }
 
 let wasm = null;
-const { instance } = await WebAssembly.instantiate(readFileSync(WASM), { env: jitImports(() => wasm) });
+const module = await WebAssembly.compile(readFileSync(WASM));
+const memory = createMemory();
+const spawn = threadSpawner(module, memory, () => {
+  const worker = new Worker(THREAD);
+  worker.unref();
+  return worker;
+});
+const instance = await WebAssembly.instantiate(module, {
+  env: { memory, ...jitImports(() => wasm) },
+  wasi_snapshot_preview1: wasiImports(memory),
+  wasi: { "thread-spawn": spawn },
+});
 wasm = instance.exports;
+wasm._initialize();
 const handle = wasm.retro_new();
 const rom = readFileSync(path);
 const pointer = wasm.retro_rom(handle, rom.length);

@@ -1,4 +1,4 @@
-use crate::Frame;
+use crate::{Frame, rdram::Rdram};
 
 const CTRL: usize = 0;
 const ORIGIN: usize = 1;
@@ -74,7 +74,7 @@ impl Vi {
         self.fields
     }
 
-    pub fn frame(&self, rdram: &[u8]) -> Option<Frame> {
+    pub fn frame(&self, rdram: &Rdram) -> Option<Frame> {
         let ctrl = self.registers[CTRL];
         let bytes = match ctrl & TYPE {
             RGBA5551 => 2,
@@ -97,6 +97,14 @@ impl Vi {
         }
         let origin = (self.registers[ORIGIN] & 0x00FF_FFFF) as usize;
         let line = (self.registers[WIDTH] & 0xFFF) as usize;
+        let last_row = ((y_offset + (height as u32 - 1) * y_step) >> FRACTION) as usize * line;
+        let last_column = ((x_offset + (width as u32 - 1) * x_step) >> FRACTION) as usize;
+        let end = origin + (last_row + last_column + 1) * bytes;
+        let size = rdram.len();
+        let (base, memory) = match rdram.view(origin..end) {
+            Some(memory) => (origin, memory),
+            None => (0, rdram.view(0..size).unwrap_or_default()),
+        };
         let mut pixels = Vec::with_capacity(width * height * 4);
         for y in 0..height {
             let row = ((y_offset + y as u32 * y_step) >> FRACTION) as usize * line;
@@ -104,7 +112,7 @@ impl Vi {
                 let column = ((x_offset + x as u32 * x_step) >> FRACTION) as usize;
                 let address = origin + (row + column) * bytes;
                 let word = (0..bytes).fold(0u32, |word, index| {
-                    word << 8 | u32::from(rdram[(address + index) % rdram.len()])
+                    word << 8 | u32::from(memory[(address + index) % size - base])
                 });
                 pixels.extend_from_slice(&color(word, bytes));
             }
@@ -265,7 +273,7 @@ mod tests {
         for &(index, value) in registers {
             vi.write(index, value);
         }
-        vi.frame(rdram)
+        vi.frame(&Rdram::from(rdram))
     }
 
     #[test]

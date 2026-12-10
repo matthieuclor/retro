@@ -10,7 +10,6 @@ const RSP_STEPS: u8 = 2;
 const CPU_STEPS: u8 = 3;
 const RSP_SPACE: Range<u32> = 0x0400_0000..0x0420_0000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Console {
     cpu: Cpu,
     rsp: Rsp,
@@ -43,6 +42,10 @@ impl Console {
 
     pub fn bus(&self) -> &Bus {
         &self.bus
+    }
+
+    pub fn spawn_rdp(&mut self) {
+        self.bus.spawn_rdp();
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
@@ -288,7 +291,8 @@ pub(crate) mod tests {
 
     #[test]
     fn boots_the_cartridge_at_its_entry_point() {
-        let console = console(&[LOOP, 0]);
+        let mut console = console(&[LOOP, 0]);
+        console.spawn_rdp();
 
         assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
         assert_eq!(console.bus().read_u32(0x400), LOOP);

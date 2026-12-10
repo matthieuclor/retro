@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments
         .next()
-        .ok_or("usage: bench <rom> [fields] [window]")?;
+        .ok_or("usage: bench <rom> [fields] [window] [thread]")?;
     let fields = arguments
         .next()
         .map_or(Ok(DEFAULT_FIELDS), |value| value.parse())?;
@@ -20,6 +20,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or(Ok(DEFAULT_WINDOW), |value| value.parse())?;
     let rom = Rom::parse(&std::fs::read(&path)?)?;
     let mut console = Console::new(&rom, RamSize::Expanded);
+    if arguments.next().as_deref() == Some("thread") {
+        console.spawn_rdp();
+    }
     println!("{:>6} {:>9} {:>10}", "field", "ms/field", "hash");
     let start = Instant::now();
     for first in (0..fields).step_by(window) {

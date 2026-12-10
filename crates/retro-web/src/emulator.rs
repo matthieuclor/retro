@@ -34,9 +34,11 @@ impl Emulator {
         self.frame = None;
         self.audio.clear();
         self.resampler = Resampler::default();
-        self.console = Rom::parse(&self.rom)
-            .ok()
-            .map(|rom| Console::new(&rom, RamSize::Expanded));
+        self.console = Rom::parse(&self.rom).ok().map(|rom| {
+            let mut console = Console::new(&rom, RamSize::Expanded);
+            console.spawn_rdp();
+            console
+        });
         self.recompiler = recompiler();
         self.rom = Vec::new();
         self.console.is_some()

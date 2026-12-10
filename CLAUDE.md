@@ -11,8 +11,8 @@ cargo test --workspace                         # all tests
 cargo test -p retro-n64                        # one crate
 cargo cov                                      # tests + coverage, fails under 100% lines, alias in .cargo/config.toml
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p retro-web --target wasm32-unknown-unknown -- -D warnings
-cargo web                                      # build retro-web to target/wasm32-unknown-unknown/release/retro_web.wasm
+cargo clippy -p retro-web --target wasm32-wasip1-threads -- -D warnings
+cargo web                                      # build retro-web to target/wasm32-wasip1-threads/release/retro_web.wasm
 bin/web                                        # cargo web, then wasm-opt -O3 into crates/retro-web/www/retro_web.wasm
 cargo run --release -p retro-n64 --example bench -- <rom> [fields] [window]   # native ms/field and frame hash per window
 node crates/retro-web/bench.mjs <rom> [fields] [window]                       # same measure on the wasm build (after bin/web)

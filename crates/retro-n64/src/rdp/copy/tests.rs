@@ -1,5 +1,6 @@
 use super::super::{COPY, Modes};
 use super::*;
+use crate::rdram::Cells;
 
 const COPY_MODE: u64 = COPY << 52;
 
@@ -32,10 +33,12 @@ fn rectangle(right: u64) -> [u64; 2] {
 }
 
 fn run(rdram: &mut [u8], commands: &[u64]) -> Rdp {
+    let cells = Cells::from(&*rdram);
     let mut rdp = Rdp::default();
     for &word in commands {
-        rdp.push(word, rdram);
+        rdp.push(word, &cells);
     }
+    rdram.copy_from_slice(&cells.to_vec());
     rdp
 }
 

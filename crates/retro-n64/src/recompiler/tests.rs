@@ -7,7 +7,8 @@ use wasmi::{
 
 use super::*;
 use crate::{
-    Console, RamSize, Vector, bus::tests::test_rom, console::tests::console, cpu::tests::IMAGE_SIZE,
+    Bus, Console, RamSize, Vector, bus::tests::test_rom, console::tests::console,
+    cpu::tests::IMAGE_SIZE, rdp::Effects,
 };
 
 const CPU_BASE: usize = 0x100;
@@ -15,7 +16,7 @@ const CODE_BASE: usize = 0x1000;
 const DIRECTORY_BASE: usize = 0x4000;
 const FUNCTIONS_BASE: usize = 0x1_0000;
 const RDRAM_BASE: usize = 0x10_0000;
-const PAGES: u32 = 0x90;
+const PAGES: u32 = 0xA0;
 const BASE: u32 = 0x8000_0400;
 const NOP: u32 = 0;
 const IMEM: u32 = 0x0400_1000;
@@ -23,7 +24,7 @@ const SP_STATUS: u32 = 0x0404_0010;
 const MI_INTERRUPT: u32 = 0x0430_0008;
 const HANDLER: [u32; 4] = [0x401A_7000, 0x275A_0004, 0x409A_7000, 0x4200_0018];
 
-type Block = TypedFunc<(i32, i32, i32, i32, i32, i32, i32), i32>;
+type Block = TypedFunc<(i32, i32, i32, i32, i32, i32, i32, i32), i32>;
 
 #[derive(Default, Clone)]
 struct Counters {
@@ -103,7 +104,18 @@ impl Engine for Interpreter {
         data[CODE_BASE..CODE_BASE + machine.code.len()].copy_from_slice(machine.code);
         words(&mut data[DIRECTORY_BASE..], machine.directory);
         words(&mut data[FUNCTIONS_BASE..RDRAM_BASE], machine.functions);
-        data[RDRAM_BASE..RDRAM_BASE + machine.rdram.len()].copy_from_slice(machine.rdram);
+        let length = machine.code.len() << CODE_PAGE_SHIFT;
+        let rdram = unsafe { std::slice::from_raw_parts_mut(machine.rdram, length) };
+        data[RDRAM_BASE..RDRAM_BASE + length].copy_from_slice(rdram);
+        let fences = RDRAM_BASE + length;
+        for (bytes, fence) in data[fences..]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(machine.fences)
+        {
+            *bytes = fence.get().to_le_bytes();
+        }
         let arguments = (
             CPU_BASE as i32,
             RDRAM_BASE as i32,
@@ -112,16 +124,14 @@ impl Engine for Interpreter {
             FUNCTIONS_BASE as i32,
             budget as i32,
             entry as i32,
+            fences as i32,
         );
         let used = self.functions[function as usize - 1]
             .call(&mut self.store, arguments)
             .unwrap();
         let data = self.memory.data(&self.store);
         machine.cpu.restore(&data[CPU_BASE..CPU_BASE + IMAGE_SIZE]);
-        let length = machine.rdram.len();
-        machine
-            .rdram
-            .copy_from_slice(&data[RDRAM_BASE..RDRAM_BASE + length]);
+        rdram.copy_from_slice(&data[RDRAM_BASE..RDRAM_BASE + length]);
         used as u32
     }
 }
@@ -373,6 +383,46 @@ fn accesses_memory_like_the_interpreter() {
     program.extend(idle(end + 2));
 
     compare(&program, 20_000);
+}
+
+fn stop_before_pending_page(access: u32, effects: Effects) -> u64 {
+    let mut bus = Bus::new(&test_rom(), RamSize::Base);
+    let mut program = load_address(2, 0x8000_3000).to_vec();
+    program.extend([immediate(access, 1, 2, 0), branch(0x04, 0, 0, 3, 0), NOP]);
+    for (index, word) in program.iter().enumerate() {
+        bus.write_u32(BASE - 0x8000_0000 + 4 * index as u32, *word);
+    }
+    bus.rdram_mut().issue(&effects);
+    bus.rdram_mut().complete();
+    let mut cpu = Cpu::boot(BASE);
+    let mut recompiler = Recompiler::new(Box::new(Interpreter::new(Counters::default())));
+    for _ in 0..THRESHOLD {
+        recompiler.run(&mut cpu, &mut bus, 1_000);
+    }
+    cpu.pc()
+}
+
+#[test]
+fn leaves_pages_the_rdp_still_uses_to_the_interpreter() {
+    let effects = |reads, writes| Effects {
+        reads,
+        writes: [writes, None],
+        sync: false,
+    };
+    let stopped = 0xFFFF_FFFF_8000_0408;
+
+    assert_eq!(
+        stop_before_pending_page(0x23, effects(None, Some(0x3000..0x3004))),
+        stopped
+    );
+    assert_eq!(
+        stop_before_pending_page(0x2B, effects(Some(0x3000..0x3004), None)),
+        stopped
+    );
+    assert_ne!(
+        stop_before_pending_page(0x23, effects(Some(0x3000..0x3004), None)),
+        stopped
+    );
 }
 
 #[test]

@@ -1,6 +1,17 @@
+use std::cell::Cell;
+
 use retro_n64::{Cpu, Engine, Machine};
 
-type Block = extern "C" fn(*mut Cpu, *mut u8, *const u8, *const u32, *const u32, u32, u32) -> u32;
+type Block = extern "C" fn(
+    *mut Cpu,
+    *mut u8,
+    *const u8,
+    *const u32,
+    *const u32,
+    u32,
+    u32,
+    *const Cell<u64>,
+) -> u32;
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -24,12 +35,17 @@ impl Engine for Browser {
         let block = unsafe { std::mem::transmute::<usize, Block>(function as usize) };
         block(
             machine.cpu,
-            machine.rdram.as_mut_ptr(),
+            machine.rdram,
             machine.code.as_ptr(),
             machine.directory.as_ptr(),
             machine.functions.as_ptr(),
             budget,
             entry,
+            machine.fences.as_ptr(),
         )
+    }
+
+    fn shares_memory(&self) -> bool {
+        true
     }
 }

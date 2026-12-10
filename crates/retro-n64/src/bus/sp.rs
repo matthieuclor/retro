@@ -187,9 +187,9 @@ impl Bus {
                     &mut self.imem
                 };
                 if to_sp {
-                    sp_memory[local] = self.rdram.get(ram).copied().unwrap_or(0);
-                } else if let Some(target) = self.rdram.get_mut(ram) {
-                    *target = sp_memory[local];
+                    sp_memory[local] = self.rdram.load(ram).map_or(0, |[byte]| byte);
+                } else {
+                    self.rdram.store(ram, [sp_memory[local]]);
                 }
             }
             if !to_sp {

@@ -5,6 +5,8 @@ pub use wasm::{EXPORT, FLOAT};
 
 use translate::{ENTRY_BITS, Translation};
 
+use std::cell::Cell;
+
 use crate::{Bus, Cpu, bus::CODE_PAGE_SHIFT, physical_address};
 
 #[cfg(not(test))]
@@ -20,16 +22,21 @@ const REJECTED: u32 = u32::MAX;
 
 pub struct Machine<'a> {
     pub cpu: &'a mut Cpu,
-    pub rdram: &'a mut [u8],
+    pub rdram: *mut u8,
     pub code: &'a [u8],
     pub directory: &'a [u32],
     pub functions: &'a [u32],
+    pub fences: &'a [Cell<u64>],
 }
 
 pub trait Engine {
     fn compile(&mut self, module: &[u8]) -> Option<u32>;
     fn release(&mut self, function: u32);
     fn call(&mut self, function: u32, entry: u32, machine: Machine<'_>, budget: u32) -> u32;
+
+    fn shares_memory(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,13 +85,14 @@ impl Recompiler {
                 break;
             }
             let value = self.functions[slot];
-            let (rdram, code) = bus.memory();
+            let (rdram, code, fences) = bus.memory();
             let machine = Machine {
                 cpu,
                 rdram,
                 code,
                 directory: &self.directory,
                 functions: &self.functions,
+                fences,
             };
             let remaining =
                 self.engine
@@ -132,7 +140,9 @@ impl Recompiler {
                     value != EMPTY && value != REJECTED
                 };
                 let ram_size = bus.rdram_size();
-                let compiled = translate::translate(pc, &words, ram_size, cpu.float_mode(), known)
+                let shared = self.engine.shares_memory();
+                let float = cpu.float_mode();
+                let compiled = translate::translate(pc, &words, ram_size, float, shared, known)
                     .and_then(|Translation { module, entries }| {
                         Some((self.engine.compile(&module)?, entries))
                     });

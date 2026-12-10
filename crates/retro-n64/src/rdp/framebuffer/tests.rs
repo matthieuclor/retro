@@ -1,4 +1,5 @@
 use super::*;
+use crate::rdram::Cells;
 
 fn image(size: u32, format: u32) -> Image {
     Image {
@@ -11,9 +12,10 @@ fn image(size: u32, format: u32) -> Image {
 
 #[test]
 fn marks_hidden_bits_clean_until_written() {
-    let mut rdram = [0, 1, 0, 0];
+    let rdram = [0, 1, 0, 0];
     let mut hidden = vec![0; 7];
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
 
     assert_eq!(memory.read16(0), (1, 3));
     memory.write16(1, 0, 2);
@@ -21,15 +23,16 @@ fn marks_hidden_bits_clean_until_written() {
     assert_eq!(hidden.len(), 2);
 
     let mut hidden = vec![CLEAN; 2];
-    Memory::new(&mut rdram, &mut hidden);
+    Memory::new(&rdram, &mut hidden);
     assert_eq!(hidden, [CLEAN; 2]);
 }
 
 #[test]
 fn ignores_accesses_outside_rdram() {
-    let mut rdram = [0xAA; 4];
+    let rdram = [0xAA; 4];
     let mut hidden = Vec::new();
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
 
     memory.write8(4, 1);
     memory.write16(2, 1, 1);
@@ -44,9 +47,10 @@ fn ignores_accesses_outside_rdram() {
 
 #[test]
 fn fills_pixels_of_every_size() {
-    let mut rdram = [0; 16];
+    let rdram = [0; 16];
     let mut hidden = Vec::new();
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
 
     image(0, RGBA).fill(&mut memory, 0, 0xFFFF_FFFF);
     image(1, RGBA).fill(&mut memory, 1, 0x1122_3344);
@@ -56,7 +60,7 @@ fn fills_pixels_of_every_size() {
     image(3, RGBA).fill(&mut memory, 3, 0x0000_0001);
 
     assert_eq!(
-        rdram,
+        rdram.to_vec(),
         [
             0, 0x22, 0, 0, 0x55, 0x01, 0x66, 0x02, 0, 1, 0, 0, 0, 0, 0, 1
         ]
@@ -66,9 +70,10 @@ fn fills_pixels_of_every_size() {
 
 #[test]
 fn reads_pixels_of_every_size() {
-    let mut rdram = [0x12, 0x34, 0xF8, 0x3F, 0x80, 0xFF, 0x40, 0xA0];
+    let rdram = [0x12, 0x34, 0xF8, 0x3F, 0x80, 0xFF, 0x40, 0xA0];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let previous = [1, 2, 3];
     let full = Read {
         color: previous,
@@ -119,9 +124,10 @@ fn reads_pixels_of_every_size() {
 
 #[test]
 fn writes_pixels_of_every_size() {
-    let mut rdram = [0xFF; 16];
+    let rdram = [0xFF; 16];
     let mut hidden = Vec::new();
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
     let color = [0xFF, 0x81, 0x0F];
 
     image(0, RGBA).write(&mut memory, 0, color, 7);
@@ -132,7 +138,7 @@ fn writes_pixels_of_every_size() {
     image(3, RGBA).write(&mut memory, 2, color, 7);
 
     assert_eq!(
-        rdram,
+        rdram.to_vec(),
         [
             0, 0xFF, 0xFF, 0x81, 0xFC, 0x03, 0xFF, 0xA0, 0xFF, 0x81, 0x0F, 0xE0, 0xFF, 0xFF, 0xFF,
             0xFF
@@ -170,14 +176,15 @@ fn rounds_channels_up_below_the_dither_threshold() {
 
 #[test]
 fn copies_bytes_and_cleans_odd_hidden_bits() {
-    let mut rdram = [0; 4];
+    let rdram = [0; 4];
     let mut hidden = vec![3; 2];
-    let mut memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let mut memory = Memory::new(&rdram, &mut hidden);
 
     memory.copy8(0, 0x12);
     memory.copy8(3, 0x34);
     memory.copy8(4, 0x56);
 
-    assert_eq!(rdram, [0x12, 0, 0, 0x34]);
+    assert_eq!(rdram.to_vec(), [0x12, 0, 0, 0x34]);
     assert_eq!(hidden, [3, CLEAN]);
 }

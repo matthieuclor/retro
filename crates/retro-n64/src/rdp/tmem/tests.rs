@@ -1,4 +1,5 @@
 use super::*;
+use crate::rdram::Cells;
 
 fn tile(format: u32, size: u32, line: u32) -> Tile {
     Tile {
@@ -159,9 +160,10 @@ fn builds_color_indices_from_shorts() {
 
 #[test]
 fn ignores_four_bit_texture_images() {
-    let mut rdram = [0xFF; 16];
+    let rdram = [0xFF; 16];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let mut tmem = Tmem::default();
 
     tmem.load(
@@ -177,9 +179,10 @@ fn ignores_four_bit_texture_images() {
 
 #[test]
 fn loads_tiles_row_by_row() {
-    let mut rdram: Vec<u8> = (1..=8u16).flat_map(|short| short.to_be_bytes()).collect();
+    let rdram: Vec<u8> = (1..=8u16).flat_map(|short| short.to_be_bytes()).collect();
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let target = tile(RGBA, 2, 1);
     let mut tmem = Tmem::default();
 
@@ -201,9 +204,10 @@ fn loads_tiles_row_by_row() {
 
 #[test]
 fn loads_blocks_with_the_line_delta() {
-    let mut rdram: Vec<u8> = (0..16).collect();
+    let rdram: Vec<u8> = (0..16).collect();
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let mut tmem = Tmem::default();
 
     tmem.load(
@@ -224,9 +228,10 @@ fn loads_blocks_with_the_line_delta() {
 
 #[test]
 fn loads_palettes_four_times() {
-    let mut rdram = [0xF8, 0x01, 0x07, 0xC1, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC];
+    let rdram = [0xF8, 0x01, 0x07, 0xC1, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let target = Tile {
         address: 0x100,
         ..Tile::default()
@@ -259,9 +264,10 @@ fn loads_palettes_four_times() {
 
 #[test]
 fn splits_thirty_two_bit_texels_across_halves() {
-    let mut rdram: Vec<u8> = (0x10..0x20).collect();
+    let rdram: Vec<u8> = (0x10..0x20).collect();
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let target = tile(RGBA, 3, 1);
     let mut tmem = Tmem::default();
 
@@ -281,9 +287,10 @@ fn splits_thirty_two_bit_texels_across_halves() {
 
 #[test]
 fn splits_yuv_texels_into_chroma_and_luma() {
-    let mut rdram = [0x90, 0x10, 0xA0, 0x20, 0x70, 0x30, 0x60, 0x40];
+    let rdram = [0x90, 0x10, 0xA0, 0x20, 0x70, 0x30, 0x60, 0x40];
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(&rdram[..]);
+    let memory = Memory::new(&rdram, &mut hidden);
     let target = tile(YUV, 2, 1);
     let mut tmem = Tmem::default();
 

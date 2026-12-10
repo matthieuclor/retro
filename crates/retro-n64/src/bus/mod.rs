@@ -10,6 +10,8 @@ mod si;
 mod sp;
 mod vi;
 
+use std::cell::Cell;
+
 pub use map::Interface;
 
 use ai::Ai;
@@ -22,7 +24,7 @@ use si::Si;
 use sp::Sp;
 use vi::Vi;
 
-use crate::{Controller, ControllerPak, Frame, Rdp, Rom, Save};
+use crate::{Controller, ControllerPak, Frame, Rdp, Rom, Save, rdp::Footprint, rdram::Rdram};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
 pub(crate) const CODE_PAGE_SHIFT: u32 = 12;
@@ -47,9 +49,8 @@ struct Registers {
     ri: [u32; 8],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bus {
-    rdram: Vec<u8>,
+    rdram: Rdram,
     dmem: Box<[u8; RSP_MEMORY_SIZE]>,
     imem: Box<[u8; RSP_MEMORY_SIZE]>,
     pif: Pif,
@@ -63,7 +64,8 @@ pub struct Bus {
     si: Si,
     sp: Sp,
     dp: Dp,
-    rdp: Rdp,
+    rdp: Option<Box<Rdp>>,
+    footprint: Footprint,
     pending_cycles: u64,
     next_event: u64,
     code: Vec<u8>,
@@ -73,7 +75,7 @@ pub struct Bus {
 impl Bus {
     pub fn new(rom: &Rom, ram: RamSize) -> Self {
         Self {
-            rdram: vec![0; ram.bytes()],
+            rdram: Rdram::new(ram.bytes()),
             dmem: Box::new([0; RSP_MEMORY_SIZE]),
             imem: Box::new([0; RSP_MEMORY_SIZE]),
             pif: Pif::default(),
@@ -87,7 +89,8 @@ impl Bus {
             si: Si::default(),
             sp: Sp::default(),
             dp: Dp::default(),
-            rdp: Rdp::default(),
+            rdp: Some(Box::default()),
+            footprint: Footprint::default(),
             pending_cycles: 0,
             next_event: 0,
             code: vec![0; ram.bytes() >> CODE_PAGE_SHIFT],
@@ -224,16 +227,27 @@ impl Bus {
     }
 
     #[cfg(test)]
+    pub(crate) fn rdram_mut(&mut self) -> &mut Rdram {
+        &mut self.rdram
+    }
+
+    #[cfg(test)]
     pub(crate) fn rdram(&self) -> &[u8] {
-        &self.rdram
+        self.rdram.whole()
+    }
+
+    pub fn spawn_rdp(&mut self) {
+        if let Some(rdp) = self.rdp.take() {
+            self.rdram.spawn(rdp);
+        }
     }
 
     pub(crate) fn rdram_size(&self) -> u32 {
         self.rdram.len() as u32
     }
 
-    pub(crate) fn memory(&mut self) -> (&mut [u8], &[u8]) {
-        (&mut self.rdram, &self.code)
+    pub(crate) fn memory(&self) -> (*mut u8, &[u8], &[Cell<u64>]) {
+        (self.rdram.pointer(), &self.code, self.rdram.fences())
     }
 
     pub(crate) fn mark_code(&mut self, page: usize) {
@@ -257,16 +271,15 @@ impl Bus {
 
     #[inline(always)]
     fn read<const N: usize>(&self, address: u32) -> [u8; N] {
-        let start = address as usize;
-        match self.rdram.get(start..start + N) {
-            Some(bytes) => bytes.try_into().unwrap_or([0; N]),
+        match self.rdram.load(address as usize) {
+            Some(bytes) => bytes,
             None => self.read_mapped(address),
         }
     }
 
     fn read_mapped<const N: usize>(&self, address: u32) -> [u8; N] {
         match decode(address) {
-            Target::Rdram(offset) => copy(&self.rdram, offset),
+            Target::Rdram(offset) => self.rdram.load(offset).unwrap_or([0; N]),
             Target::Dmem(offset) => copy(&self.dmem[..], offset),
             Target::Imem(offset) => copy(&self.imem[..], offset),
             Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
@@ -287,19 +300,17 @@ impl Bus {
     #[inline(always)]
     fn write<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         let start = address as usize;
-        match self.rdram.get_mut(start..start + N) {
-            Some(target) => {
-                target.copy_from_slice(&bytes);
-                self.touch(start, N);
-            }
-            None => self.write_mapped(address, bytes),
+        if self.rdram.store(start, bytes) {
+            self.touch(start, N);
+        } else {
+            self.write_mapped(address, bytes);
         }
     }
 
     fn write_mapped<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         match decode(address) {
             Target::Rdram(offset) => {
-                paste(&mut self.rdram, offset, &bytes);
+                self.rdram.store(offset, bytes);
                 self.touch(offset, N);
             }
             Target::Dmem(offset) => paste(&mut self.dmem[..], offset, &bytes),
@@ -496,6 +507,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn drops_writes_that_overflow_rsp_memory() {
+        let mut bus = bus();
+
+        bus.write_u64(0x0400_0FFC, u64::MAX);
+
+        assert_eq!(bus.read_u32(0x0400_0FFC), 0);
+    }
+
+    #[test]
     fn ignores_unmapped_areas_and_rdram_registers() {
         let mut bus = bus();
 
@@ -504,6 +524,9 @@ pub(crate) mod tests {
 
             assert_eq!(bus.read_u32(address), 0, "{address:#010X}");
         }
-        assert_eq!(bus, Bus::new(&test_rom(), RamSize::Expanded));
+        assert_eq!(
+            bus.rdram(),
+            Bus::new(&test_rom(), RamSize::Expanded).rdram()
+        );
     }
 }

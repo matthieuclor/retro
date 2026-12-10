@@ -63,11 +63,9 @@ impl Bus {
             let address = cart.wrapping_add(offset);
             if to_rdram {
                 let byte = self.read_u8(address);
-                if let Some(target) = self.rdram.get_mut((dram + offset) as usize) {
-                    *target = byte;
-                }
-            } else if let (Target::CartridgeSave(_), Some(&byte)) =
-                (decode(address), self.rdram.get((dram + offset) as usize))
+                self.rdram.store((dram + offset) as usize, [byte]);
+            } else if let (Target::CartridgeSave(_), Some([byte])) =
+                (decode(address), self.rdram.load((dram + offset) as usize))
             {
                 self.write_u8(address, byte);
             }

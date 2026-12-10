@@ -112,7 +112,7 @@ impl Bus {
     fn ai_play(&mut self, buffer: Buffer) {
         let address = (buffer.address + self.ai.position) as usize;
         let mut bytes = [0; FRAME as usize];
-        if let Some(source) = self.rdram.get(address..address + FRAME as usize) {
+        if let Some(source) = self.rdram.view(address..address + FRAME as usize) {
             bytes.copy_from_slice(source);
         }
         if self.ai.frames.len() == MAX_FRAMES {

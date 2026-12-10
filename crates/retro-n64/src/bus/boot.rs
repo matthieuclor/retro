@@ -22,8 +22,10 @@ impl Bus {
         let destination = physical_address(header.boot_address)
             .map(|address| address as usize)
             .filter(|address| address + code.len() <= self.rdram.len());
-        if let Some(destination) = destination {
-            self.rdram[destination..destination + code.len()].copy_from_slice(code);
+        if let Some(target) =
+            destination.and_then(|start| self.rdram.view_mut(start..start + code.len()))
+        {
+            target.copy_from_slice(code);
         }
         let (tv_type, clock) = match header.video_standard() {
             VideoStandard::Pal => (0, PAL_CLOCK),
@@ -54,8 +56,11 @@ mod tests {
 
         assert_eq!(entry, 0x8000_0400);
         assert_eq!(&bus.dmem[BOOT_CODE], &rom.data()[BOOT_CODE]);
-        assert_eq!(&bus.rdram[0x400..0x10_0400], &rom.data()[0x1000..0x10_1000]);
-        assert_eq!(bus.rdram[0x10_0400], 0);
+        assert_eq!(
+            &bus.rdram()[0x400..0x10_0400],
+            &rom.data()[0x1000..0x10_1000]
+        );
+        assert_eq!(bus.rdram()[0x10_0400], 0);
         assert_eq!(bus.read_u32(0x318), 0x80_0000);
     }
 
@@ -100,8 +105,8 @@ mod tests {
 
         bus.boot(&rom.header);
 
-        assert_eq!(&bus.rdram[0x2000..0x2800], &bytes[0x1000..0x1800]);
-        assert_eq!(bus.rdram[0x2800], 0);
+        assert_eq!(&bus.rdram()[0x2000..0x2800], &bytes[0x1000..0x1800]);
+        assert_eq!(bus.rdram()[0x2800], 0);
     }
 
     #[test]
@@ -116,7 +121,7 @@ mod tests {
 
             assert_eq!(entry, boot_address);
             assert!(
-                bus.rdram[..0x300].iter().all(|&byte| byte == 0),
+                bus.rdram()[..0x300].iter().all(|&byte| byte == 0),
                 "{boot_address:#010X}"
             );
         }

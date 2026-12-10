@@ -1,4 +1,5 @@
 use super::*;
+use crate::rdram::Cells;
 
 fn color_image(size: u64, width: u64, address: u64) -> u64 {
     (0x3F << 56) | (size << 51) | ((width - 1) << 32) | address
@@ -21,8 +22,14 @@ fn fill_color(color: u64) -> u64 {
 }
 
 fn draw(commands: &[u64], rdram: &mut [u8]) -> Vec<bool> {
+    let cells = Cells::from(&*rdram);
     let mut rdp = Rdp::default();
-    commands.iter().map(|word| rdp.push(*word, rdram)).collect()
+    let done = commands
+        .iter()
+        .map(|word| rdp.push(*word, &cells))
+        .collect();
+    rdram.copy_from_slice(&cells.to_vec());
+    done
 }
 
 #[test]
@@ -104,7 +111,7 @@ fn skips_4_bit_images_other_cycle_types_and_memory_outside_rdram() {
 fn reports_full_syncs() {
     assert_eq!(
         draw(&[0x2700_0000_0000_0000, 0x2900_0000_0000_0000], &mut []),
-        [false, true]
+        [true, true]
     );
 }
 
@@ -125,9 +132,9 @@ fn consumes_every_word_of_long_commands() {
         commands.extend(std::iter::repeat_n(sync, length - 1));
     }
 
-    let syncs = draw(&commands, &mut rdram);
+    let completed = draw(&commands, &mut rdram);
 
-    assert!(syncs.iter().all(|sync| !sync));
+    assert_eq!(completed.iter().filter(|&&done| done).count(), 9);
 }
 
 fn triangle(left_major: bool, lines: [u64; 3], edges: [(f64, f64); 3]) -> Vec<u64> {
@@ -201,7 +208,7 @@ fn latches_the_state_commands() {
         0x3B00_0000_0D0E_0F10,
         0x3E00_0000_0100_0040,
     ] {
-        rdp.push(word, &mut []);
+        rdp.push(word, &Cells::new(0));
     }
 
     assert_eq!(rdp.key_width, [0xABC, 0x123, 0x456]);
@@ -365,15 +372,16 @@ fn scales_two_cycle_texels_by_the_level_of_detail_fraction() {
 
 #[test]
 fn loads_texture_blocks() {
-    let mut rdram = vec![0; 0x20];
+    let mut rdram = [0; 0x20];
     rdram[0x10..0x18].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let rdram = Cells::from(&rdram[..]);
     let mut rdp = Rdp::default();
     for word in [
         (0x3D << 56) | (1 << 51) | (7 << 32) | 0x10,
         (0x35 << 56) | (1 << 51),
         (0x33 << 56) | (7 << 12) | 0x800,
     ] {
-        rdp.push(word, &mut rdram);
+        rdp.push(word, &rdram);
     }
 
     assert_eq!(rdp.tmem.texel(&rdp.tiles[0], 5, 0), [6; 4]);

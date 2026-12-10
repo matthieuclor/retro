@@ -5,6 +5,7 @@ use super::super::{
     tmem::{Load, Tmem, rgba16},
 };
 use super::*;
+use crate::rdram::Cells;
 
 const MID: u64 = 1 << MID_TEXEL;
 const BILERP0: u64 = 1 << 43;
@@ -32,9 +33,9 @@ fn tile(format: u32, size: u32) -> Tile {
 }
 
 fn load(tmem: &mut Tmem, rdram: &[u8], image: Image, tile: &Tile, kind: Load, word: u64) {
-    let mut rdram = rdram.to_vec();
     let mut hidden = Vec::new();
-    let memory = Memory::new(&mut rdram, &mut hidden);
+    let rdram = Cells::from(rdram);
+    let memory = Memory::new(&rdram, &mut hidden);
     tmem.load(&memory, &image, tile, kind, word);
 }
 

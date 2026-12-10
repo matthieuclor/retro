@@ -35,9 +35,7 @@ impl Bus {
                 self.pif.execute(self.save.as_mut());
                 let dram = self.si.registers[DRAM_ADDR] as usize;
                 for (offset, byte) in self.pif.ram.iter().enumerate() {
-                    if let Some(target) = self.rdram.get_mut(dram + offset) {
-                        *target = *byte;
-                    }
+                    self.rdram.store(dram + offset, [*byte]);
                 }
                 self.touch(dram, RAM_SIZE);
                 self.si_complete();
@@ -45,7 +43,7 @@ impl Bus {
             PIF_WRITE => {
                 let dram = self.si.registers[DRAM_ADDR] as usize;
                 for (offset, byte) in self.pif.ram.iter_mut().enumerate() {
-                    *byte = self.rdram.get(dram + offset).copied().unwrap_or(0);
+                    *byte = self.rdram.load(dram + offset).map_or(0, |[byte]| byte);
                 }
                 self.pif.written(0, RAM_SIZE);
                 self.si_complete();

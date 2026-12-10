@@ -10,6 +10,7 @@ use super::{
     framebuffer::{self, Memory},
     lod::{self, Coordinates, Position, Signals},
 };
+use crate::rdram::Cells;
 
 const P: u32 = 0;
 const A: u32 = 1;
@@ -110,7 +111,7 @@ pub(super) fn texture_step(values: &Values, step: &Values) -> Values {
 }
 
 impl Rdp {
-    pub(super) fn render(&mut self, primitive: &Primitive, rdram: &mut [u8]) {
+    pub(super) fn render(&mut self, primitive: &Primitive, rdram: &Cells) {
         let mut hidden = std::mem::take(&mut self.hidden);
         let mut memory = Memory::new(rdram, &mut hidden);
         match self.modes.cycle_type() {
@@ -118,9 +119,6 @@ impl Rdp {
             ONE_CYCLE | TWO_CYCLE => self.shade(primitive, &mut memory),
             _ => self.copy(primitive, &mut memory),
         }
-        let written = memory.written();
-        self.written
-            .extend(written.into_iter().filter(|span| !span.is_empty()));
         self.hidden = hidden;
     }
 

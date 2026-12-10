@@ -65,19 +65,30 @@ impl Bus {
                 let offset = (address & DMEM_MASK) as usize;
                 u64::from_be_bytes(self.dmem[offset..offset + 8].try_into().unwrap())
             } else {
-                let offset = address as usize;
                 self.rdram
-                    .get(offset..offset + 8)
-                    .map_or(0, |bytes| u64::from_be_bytes(bytes.try_into().unwrap()))
+                    .load(address as usize)
+                    .map_or(0, u64::from_be_bytes)
             };
             self.dp.current += 8;
-            if self.rdp.push(word, &mut self.rdram) {
-                self.mi.raise(mi::DP);
+            if let Some(effects) = self.footprint.push(word) {
+                self.rdram.issue(&effects);
+                for range in effects.writes.iter().flatten() {
+                    self.touch(range.start, range.len());
+                }
+                if effects.sync {
+                    self.mi.raise(mi::DP);
+                }
             }
-            for span in self.rdp.take_written() {
-                self.touch(span.start, span.end - span.start);
+            match &mut self.rdp {
+                Some(rdp) => {
+                    if rdp.push(word, self.rdram.cells()) {
+                        self.rdram.complete();
+                    }
+                }
+                None => self.rdram.queue(word),
             }
         }
+        self.rdram.flush();
     }
 }
 
@@ -125,6 +136,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0x1000, 0x1030, 0x1030]
         );
+    }
+
+    #[test]
+    fn runs_commands_on_the_rdp_thread() {
+        let mut bus = bus();
+        bus.spawn_rdp();
+        bus.spawn_rdp();
+        load(&mut bus, 0x1000);
+
+        bus.write_u32(DP, 0x8000_1000);
+        bus.write_u32(DP + 4, 0x1000 + 48);
+
+        assert_eq!(bus.read_u64(0), 0xAABB_CCDD_AABB_CCDD);
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+    }
+
+    #[test]
+    fn assembles_commands_longer_than_a_word() {
+        let mut bus = bus();
+        let words = [0x0800_0000_0000_0000, 0, 0, 0, 0x2900_0000_0000_0000];
+        for (index, word) in words.into_iter().enumerate() {
+            bus.write_u64(0x1000 + index as u32 * 8, word);
+        }
+
+        bus.write_u32(DP, 0x1000);
+        bus.write_u32(DP + 4, 0x1000 + 40);
+
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
     }
 
     #[test]

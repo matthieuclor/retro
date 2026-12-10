@@ -8,10 +8,12 @@ const FUNCTION_TYPE: u8 = 0x60;
 const FUNCTION_IMPORT: u8 = 0x00;
 const TABLE_IMPORT: u8 = 0x01;
 const MEMORY_IMPORT: u8 = 0x02;
+const PRIVATE_LIMITS: [u8; 2] = [0, 0];
+const SHARED_LIMITS: [u8; 5] = [3, 0, 0x80, 0x80, 0x04];
 const FUNCTION_REFERENCE: u8 = 0x70;
 const FUNCTION_EXPORT: u8 = 0x00;
 const EMPTY_BLOCK: u8 = 0x40;
-const PARAMETERS: u32 = 7;
+const PARAMETERS: u32 = 8;
 const BLOCK_TYPE: u8 = 0;
 const HELPER_TYPE: u8 = 1;
 const HELPER_PARAMETERS: u32 = 2;
@@ -127,7 +129,7 @@ impl Function {
         self.depth
     }
 
-    pub fn module(&self) -> Vec<u8> {
+    pub fn module(&self, shared: bool) -> Vec<u8> {
         let mut module = MAGIC.to_vec();
         let mut types = vec![2];
         for parameters in [PARAMETERS, HELPER_PARAMETERS] {
@@ -140,7 +142,12 @@ impl Function {
         let mut imports = vec![3];
         name(&mut imports, "env");
         name(&mut imports, "memory");
-        imports.extend([MEMORY_IMPORT, 0, 0]);
+        imports.push(MEMORY_IMPORT);
+        imports.extend_from_slice(if shared {
+            &SHARED_LIMITS
+        } else {
+            &PRIVATE_LIMITS
+        });
         name(&mut imports, "env");
         name(&mut imports, "table");
         imports.extend([TABLE_IMPORT, FUNCTION_REFERENCE, 0, 0]);
@@ -333,15 +340,29 @@ mod tests {
     fn groups_consecutive_locals_of_the_same_type() {
         let mut function = Function::default();
 
-        assert_eq!(function.local(Value::I32), 7);
         assert_eq!(function.local(Value::I32), 8);
-        assert_eq!(function.local(Value::I64), 9);
+        assert_eq!(function.local(Value::I32), 9);
+        assert_eq!(function.local(Value::I64), 10);
         function.emit(Op::I32Const(1));
 
         assert_eq!(
             function.encoded_body(),
             [2, 2, 0x7F, 1, 0x7E, 0x41, 1, 0x0B]
         );
+    }
+
+    #[test]
+    fn imports_a_shared_memory_on_request() {
+        let function = Function::default();
+        let imports = |shared: bool, limits: &[u8]| {
+            function
+                .module(shared)
+                .windows(limits.len())
+                .any(|window| window == limits)
+        };
+
+        assert!(imports(true, &[MEMORY_IMPORT, 3, 0, 0x80, 0x80, 4]));
+        assert!(imports(false, &[MEMORY_IMPORT, 0, 0]));
     }
 
     #[test]

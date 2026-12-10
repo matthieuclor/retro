@@ -1,7 +1,9 @@
 import { jitImports } from "./jit.js";
 import { Ring } from "./ring.js";
+import { createMemory, threadSpawner, wasiImports } from "./wasi.js";
 
 const WASM = new URL("retro_web.wasm", import.meta.url);
+const THREAD = new URL("thread.js", import.meta.url);
 const AUDIO_TARGET = 0.08;
 const SILENT_FIELDS = 30;
 const MAX_FIELDS = 4;
@@ -32,9 +34,16 @@ async function initialize({ canvas, input, audio }) {
   pressed = new Int32Array(input, 0, 1);
   axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
   ring = new Ring(audio);
-  const imports = { env: jitImports(() => wasm) };
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(WASM), imports);
+  const module = await WebAssembly.compileStreaming(fetch(WASM));
+  const memory = createMemory();
+  const spawn = threadSpawner(module, memory, () => new Worker(THREAD, { type: "module" }));
+  const instance = await WebAssembly.instantiate(module, {
+    env: { memory, ...jitImports(() => wasm) },
+    wasi_snapshot_preview1: wasiImports(memory),
+    wasi: { "thread-spawn": spawn },
+  });
   wasm = instance.exports;
+  wasm._initialize();
   handle = wasm.retro_new();
   postMessage({ type: "status", text: "Choose a ROM" });
 }
