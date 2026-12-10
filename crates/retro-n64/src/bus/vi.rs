@@ -26,6 +26,47 @@ const RGBA8888: u32 = 3;
 const FRACTION: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    width: usize,
+    height: usize,
+    bytes: usize,
+    origin: usize,
+    end: usize,
+    line: usize,
+    x: (u32, u32),
+    y: (u32, u32),
+}
+
+impl Scan {
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.origin..self.end
+    }
+
+    pub fn render(&self, memory: &[u8], base: usize, size: usize) -> Frame {
+        let (x_offset, x_step) = self.x;
+        let (y_offset, y_step) = self.y;
+        let bytes = self.bytes;
+        let mut pixels = Vec::with_capacity(self.width * self.height * 4);
+        for y in 0..self.height {
+            let row = ((y_offset + y as u32 * y_step) >> FRACTION) as usize * self.line;
+            for x in 0..self.width {
+                let column = ((x_offset + x as u32 * x_step) >> FRACTION) as usize;
+                let address = self.origin + (row + column) * bytes;
+                let word = (0..bytes).fold(0u32, |word, index| {
+                    word << 8 | u32::from(memory[(address + index) % size - base])
+                });
+                pixels.extend_from_slice(&color(word, bytes));
+            }
+        }
+        Frame {
+            width: self.width,
+            height: self.height,
+            pixels,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vi {
     registers: [u32; 16],
     elapsed: u64,
@@ -75,6 +116,15 @@ impl Vi {
     }
 
     pub fn frame(&self, rdram: &Rdram) -> Option<Frame> {
+        let scan = self.scan()?;
+        let size = rdram.len();
+        Some(match rdram.view(scan.range()) {
+            Some(memory) => scan.render(memory, scan.origin, size),
+            None => scan.render(rdram.view(0..size).unwrap_or_default(), 0, size),
+        })
+    }
+
+    pub fn scan(&self) -> Option<Scan> {
         let ctrl = self.registers[CTRL];
         let bytes = match ctrl & TYPE {
             RGBA5551 => 2,
@@ -99,31 +149,17 @@ impl Vi {
         let line = (self.registers[WIDTH] & 0xFFF) as usize;
         let last_row = ((y_offset + (height as u32 - 1) * y_step) >> FRACTION) as usize * line;
         let last_column = ((x_offset + (width as u32 - 1) * x_step) >> FRACTION) as usize;
-        let end = origin + (last_row + last_column + 1) * bytes;
-        let size = rdram.len();
-        let (base, memory) = match rdram.view(origin..end) {
-            Some(memory) => (origin, memory),
-            None => (0, rdram.view(0..size).unwrap_or_default()),
-        };
-        let mut pixels = Vec::with_capacity(width * height * 4);
-        for y in 0..height {
-            let row = ((y_offset + y as u32 * y_step) >> FRACTION) as usize * line;
-            for x in 0..width {
-                let column = ((x_offset + x as u32 * x_step) >> FRACTION) as usize;
-                let address = origin + (row + column) * bytes;
-                let word = (0..bytes).fold(0u32, |word, index| {
-                    word << 8 | u32::from(memory[(address + index) % size - base])
-                });
-                pixels.extend_from_slice(&color(word, bytes));
-            }
-        }
-        Some(Frame {
+        Some(Scan {
             width,
             height,
-            pixels,
+            bytes,
+            origin,
+            end: origin + (last_row + last_column + 1) * bytes,
+            line,
+            x: (x_offset, x_step),
+            y: (y_offset, y_step),
         })
     }
-
     pub fn tick(&mut self, cycles: u64) -> bool {
         self.elapsed += cycles;
         let line = self.line_cycles();

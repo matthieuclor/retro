@@ -40,6 +40,16 @@ pub extern "C" fn retro_run_frame(handle: *mut Emulator) -> Status {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn retro_poll_frame(handle: *mut Emulator) {
+    emulator(handle).poll_frame();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_settle_frame(handle: *mut Emulator) {
+    emulator(handle).settle_frame();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn retro_frame(handle: *mut Emulator) -> *const u8 {
     emulator(handle)
         .frame()

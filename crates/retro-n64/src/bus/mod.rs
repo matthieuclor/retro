@@ -10,7 +10,9 @@ mod si;
 mod sp;
 mod vi;
 
-use std::cell::Cell;
+use std::{cell::Cell, collections::VecDeque};
+
+const DEPTH: usize = 2;
 
 pub use map::Interface;
 
@@ -22,7 +24,7 @@ use pi::Pi;
 use pif::Pif;
 use si::Si;
 use sp::Sp;
-use vi::Vi;
+use vi::{Scan, Vi};
 
 use crate::{
     Controller, ControllerPak, Frame, Rdp, Rom, Save, dmem::Dmem, rdp::Footprint, rdram::Rdram,
@@ -71,6 +73,8 @@ pub struct Bus {
     footprint: Footprint,
     pending_cycles: u64,
     next_event: u64,
+    capture: VecDeque<(Scan, u64)>,
+    shown: Option<Frame>,
     code: Vec<u8>,
     dirty: Vec<u32>,
 }
@@ -97,6 +101,8 @@ impl Bus {
             footprint: Footprint::default(),
             pending_cycles: 0,
             next_event: 0,
+            capture: VecDeque::new(),
+            shown: None,
             code: vec![0; ram.bytes() >> CODE_PAGE_SHIFT],
             dirty: Vec::new(),
         }
@@ -149,6 +155,54 @@ impl Bus {
 
     pub fn frame(&self) -> Option<Frame> {
         self.vi.frame(&self.rdram)
+    }
+
+    pub fn capture_frame(&mut self) {
+        self.poll_frame();
+        while let Some(entry) = (self.capture.len() >= DEPTH)
+            .then(|| self.capture.pop_front())
+            .flatten()
+        {
+            self.show(entry);
+        }
+        let scan = self.vi.scan();
+        let ticket = scan
+            .as_ref()
+            .and_then(|scan| self.rdram.capture(scan.range()));
+        match (scan, ticket) {
+            (Some(scan), Some(ticket)) => self.capture.push_back((scan, ticket)),
+            _ => {
+                self.settle_frame();
+                self.shown = self.frame();
+            }
+        }
+    }
+
+    pub fn shown_frame(&self) -> Option<&Frame> {
+        self.shown.as_ref()
+    }
+
+    pub fn poll_frame(&mut self) {
+        while let Some(entry) = self
+            .capture
+            .front()
+            .is_some_and(|&(_, ticket)| self.rdram.ready(ticket))
+            .then(|| self.capture.pop_front())
+            .flatten()
+        {
+            self.show(entry);
+        }
+    }
+
+    pub fn settle_frame(&mut self) {
+        while let Some(entry) = self.capture.pop_front() {
+            self.show(entry);
+        }
+    }
+
+    fn show(&mut self, (scan, ticket): (Scan, u64)) {
+        let bytes = self.rdram.captured(ticket);
+        self.shown = Some(scan.render(&bytes, scan.range().start, self.rdram.len()));
     }
 
     pub fn fields(&self) -> u64 {
@@ -394,6 +448,45 @@ pub(crate) mod tests {
 
     fn bus() -> Bus {
         Bus::new(&test_rom(), RamSize::Expanded)
+    }
+
+    fn show_two_pixels(bus: &mut Bus, origin: u32) {
+        bus.write_u32(0x0010_0000, 0xF801_07C1);
+        for (index, value) in [2, origin, 2, 0, 0, 0, 0, 0, 0, 2, 4, 0, 0x400, 0x400]
+            .into_iter()
+            .enumerate()
+        {
+            bus.write_u32(0x0440_0000 + index as u32 * 4, value);
+        }
+    }
+
+    #[test]
+    fn captures_frames_in_order_with_the_rdp() {
+        let mut bus = bus();
+        bus.capture_frame();
+        assert_eq!(bus.shown_frame(), None);
+        show_two_pixels(&mut bus, 0x0010_0000);
+        let expected = bus.frame();
+        bus.capture_frame();
+        assert_eq!(bus.shown_frame(), expected.as_ref());
+
+        bus.spawn_rdp();
+        bus.shown = None;
+        for _ in 0..3 {
+            bus.capture_frame();
+        }
+        while !bus.capture.is_empty() {
+            bus.poll_frame();
+        }
+        assert_eq!(bus.shown_frame(), expected.as_ref());
+        bus.capture_frame();
+        bus.settle_frame();
+        assert_eq!(bus.shown_frame(), expected.as_ref());
+
+        show_two_pixels(&mut bus, 0x007F_FFFE);
+        bus.capture_frame();
+        assert!(bus.capture.is_empty());
+        assert_eq!(bus.shown_frame().map(|frame| frame.width), Some(2));
     }
 
     #[test]

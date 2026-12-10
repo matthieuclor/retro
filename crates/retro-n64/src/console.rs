@@ -251,6 +251,22 @@ impl Console {
         self.bus.frame()
     }
 
+    pub fn capture_frame(&mut self) {
+        self.bus.capture_frame();
+    }
+
+    pub fn shown_frame(&self) -> Option<&Frame> {
+        self.bus.shown_frame()
+    }
+
+    pub fn poll_frame(&mut self) {
+        self.bus.poll_frame();
+    }
+
+    pub fn settle_frame(&mut self) {
+        self.bus.settle_frame();
+    }
+
     pub fn field_rate(&self) -> f64 {
         self.bus.field_rate()
     }

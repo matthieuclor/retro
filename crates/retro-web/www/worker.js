@@ -132,6 +132,7 @@ function runField() {
 }
 
 function draw() {
+  wasm.retro_poll_frame(handle);
   const width = wasm.retro_width(handle);
   const height = wasm.retro_height(handle);
   if (!width || !height) return;

@@ -17,7 +17,6 @@ pub struct Emulator {
     rom: Vec<u8>,
     console: Option<Console>,
     recompiler: Option<Recompiler>,
-    frame: Option<Frame>,
     audio: Vec<f32>,
     resampler: Resampler,
     output_rate: u32,
@@ -31,7 +30,6 @@ impl Emulator {
     }
 
     pub fn load(&mut self) -> bool {
-        self.frame = None;
         self.audio.clear();
         self.resampler = Resampler::default();
         self.console = Rom::parse(&self.rom).ok().map(|rom| {
@@ -61,7 +59,7 @@ impl Emulator {
             return Status::Empty;
         };
         console.run_frame_with(self.recompiler.as_mut());
-        self.frame = console.frame();
+        console.capture_frame();
         let played: Vec<[f32; 2]> = console
             .drain_audio()
             .into_iter()
@@ -78,7 +76,19 @@ impl Emulator {
     }
 
     pub fn frame(&self) -> Option<&Frame> {
-        self.frame.as_ref()
+        self.console.as_ref().and_then(Console::shown_frame)
+    }
+
+    pub fn poll_frame(&mut self) {
+        if let Some(console) = self.console.as_mut() {
+            console.poll_frame();
+        }
+    }
+
+    pub fn settle_frame(&mut self) {
+        if let Some(console) = self.console.as_mut() {
+            console.settle_frame();
+        }
     }
 
     pub fn audio(&self) -> &[f32] {
@@ -135,6 +145,9 @@ mod tests {
         emulator.set_input(0, 1, [0.0; 4]);
 
         assert_eq!(emulator.run_frame(), Status::Empty);
+        emulator.poll_frame();
+        emulator.settle_frame();
+        assert_eq!(emulator.frame(), None);
         assert_eq!(emulator.field_rate(), 0.0);
 
         emulator.rom_buffer(8).fill(0x42);
@@ -175,6 +188,8 @@ mod tests {
         emulator.set_input(7, 1, [0.0; 4]);
 
         assert_eq!(emulator.run_frame(), Status::Running);
+        emulator.poll_frame();
+        emulator.settle_frame();
 
         let frame = emulator.frame().unwrap();
         assert_eq!((frame.width, frame.height), (1, 1));

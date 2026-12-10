@@ -53,6 +53,7 @@ const seconds = (performance.now() - start) / 1000;
 console.log(`total ${total} fields in ${seconds.toFixed(2)} s, ${((seconds * 1000) / total).toFixed(2)} ms/field`);
 
 function frameHash() {
+  wasm.retro_settle_frame(handle);
   const width = wasm.retro_width(handle);
   const height = wasm.retro_height(handle);
   if (!width || !height) return "0";

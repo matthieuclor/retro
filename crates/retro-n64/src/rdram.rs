@@ -1,16 +1,22 @@
 use std::{
     cell::{Cell, RefCell, UnsafeCell},
+    collections::VecDeque,
     hint,
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
 };
 
 use crate::rdp::{Effects, Rdp};
+
+enum Message {
+    Words(Vec<u64>),
+    Capture(Range<usize>),
+}
 
 pub(crate) const PAGE_SHIFT: u32 = 10;
 const SETTLED: usize = 0;
@@ -79,24 +85,55 @@ impl From<&[u8]> for Rdram {
 struct Shared {
     cells: Cells,
     done: AtomicU64,
+    waiting: AtomicU64,
+    waiter: Mutex<Option<Thread>>,
+    captured: Mutex<VecDeque<Vec<u8>>>,
+}
+
+impl Shared {
+    fn finish(&self, done: u64) {
+        self.done.store(done, Ordering::SeqCst);
+        let waiting = self.waiting.load(Ordering::SeqCst);
+        if waiting != 0 && done >= waiting {
+            self.waiter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .for_each(Thread::unpark);
+        }
+    }
 }
 
 struct Worker {
-    sender: Sender<Vec<u64>>,
+    sender: Sender<Message>,
     batch: RefCell<Vec<u64>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Worker {
     fn spawn(mut rdp: Box<Rdp>, shared: Arc<Shared>) -> Self {
-        let (sender, receiver) = mpsc::channel::<Vec<u64>>();
+        let (sender, receiver) = mpsc::channel::<Message>();
         let thread = thread::spawn(move || {
             let mut done = shared.done.load(Ordering::Relaxed);
-            for batch in receiver {
-                for word in batch {
-                    if rdp.push(word, &shared.cells) {
+            for message in receiver {
+                match message {
+                    Message::Words(batch) => {
+                        for word in batch {
+                            if rdp.push(word, &shared.cells) {
+                                done += 1;
+                                shared.finish(done);
+                            }
+                        }
+                    }
+                    Message::Capture(range) => {
+                        let bytes = unsafe { shared.cells.bytes(range) }.unwrap_or_default();
+                        shared
+                            .captured
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push_back(bytes.to_vec());
                         done += 1;
-                        shared.done.store(done, Ordering::Release);
+                        shared.finish(done);
                     }
                 }
             }
@@ -111,8 +148,12 @@ impl Worker {
     fn flush(&self) {
         let batch = std::mem::take(&mut *self.batch.borrow_mut());
         if !batch.is_empty() {
-            self.sender.send(batch).expect("the RDP thread stopped");
+            self.send(Message::Words(batch));
         }
+    }
+
+    fn send(&self, message: Message) {
+        self.sender.send(message).expect("the RDP thread stopped");
     }
 }
 
@@ -141,6 +182,9 @@ impl Rdram {
             shared: Arc::new(Shared {
                 cells: Cells::new(length),
                 done: AtomicU64::new(0),
+                waiting: AtomicU64::new(0),
+                waiter: Mutex::new(None),
+                captured: Mutex::new(VecDeque::new()),
             }),
             fences: (0..WRITTEN + 2 * pages).map(|_| Cell::new(0)).collect(),
             touched: WRITTEN + pages,
@@ -234,6 +278,35 @@ impl Rdram {
         }
     }
 
+    pub(crate) fn capture(&mut self, range: Range<usize>) -> Option<u64> {
+        if range.end > self.len() || self.worker.is_none() {
+            return None;
+        }
+        self.issue(&Effects {
+            reads: Some(range.clone()),
+            writes: [None, None],
+            sync: false,
+        });
+        let worker = self.worker.as_ref()?;
+        worker.flush();
+        worker.send(Message::Capture(range));
+        Some(self.issued)
+    }
+
+    pub(crate) fn ready(&self, ticket: u64) -> bool {
+        ticket <= self.fences[SETTLED].get() || self.reached(ticket)
+    }
+
+    pub(crate) fn captured(&self, ticket: u64) -> Vec<u8> {
+        self.wait(ticket);
+        self.shared
+            .captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn spawn(&mut self, rdp: Box<Rdp>) {
         self.worker = Some(Worker::spawn(rdp, Arc::clone(&self.shared)));
     }
@@ -275,20 +348,30 @@ impl Rdram {
     #[cold]
     fn wait(&self, fence: u64) {
         self.flush();
-        let mut spins = 0;
-        loop {
-            let done = self.shared.done.load(Ordering::Acquire);
-            if done >= fence {
-                self.fences[SETTLED].set(done);
+        for _ in 0..SPINS {
+            if self.reached(fence) {
                 return;
             }
-            spins += 1;
-            if spins < SPINS {
-                hint::spin_loop();
-            } else {
-                thread::yield_now();
-            }
+            hint::spin_loop();
         }
+        *self
+            .shared
+            .waiter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
+        self.shared.waiting.store(fence, Ordering::SeqCst);
+        while !self.reached(fence) {
+            thread::park();
+        }
+        self.shared.waiting.store(0, Ordering::SeqCst);
+    }
+
+    fn reached(&self, fence: u64) -> bool {
+        let done = self.shared.done.load(Ordering::SeqCst);
+        if done >= fence {
+            self.fences[SETTLED].set(done);
+        }
+        done >= fence
     }
 }
 
