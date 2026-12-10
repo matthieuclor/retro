@@ -9,6 +9,16 @@ pub struct Stage {
     pub alpha: [u32; 4],
 }
 
+impl Stage {
+    pub fn uses_lod_fraction(&self) -> bool {
+        self.rgb[2] == 13 || self.alpha[2] == 0
+    }
+
+    pub fn uses_texel1(&self) -> bool {
+        self.rgb.contains(&2) || self.rgb[2] == 9 || self.alpha.contains(&2)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Combine(pub [Stage; 2]);
 

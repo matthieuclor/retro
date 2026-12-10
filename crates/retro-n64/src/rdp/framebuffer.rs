@@ -60,6 +60,16 @@ impl<'a> Memory<'a> {
         self.store(address as usize, &[value]);
     }
 
+    pub fn copy8(&mut self, address: u32, value: u8) {
+        let address = address as usize & ADDRESS_MASK;
+        if address < self.rdram.len() {
+            self.rdram[address] = value;
+            if address & 1 != 0 {
+                self.hidden[address / 2] = CLEAN;
+            }
+        }
+    }
+
     pub fn read16(&self, index: u32) -> (u16, u8) {
         let address = (index as usize * 2) & ADDRESS_MASK;
         self.bytes::<2>(address).map_or((0, 0), |bytes| {

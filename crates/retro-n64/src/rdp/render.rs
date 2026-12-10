@@ -6,8 +6,9 @@ use super::{
     combiner::{self, Rgba},
     coverage::{self, Coverage},
     depth::{self, Test},
-    edge::{DEPTH, Primitive, Span},
+    edge::{ATTRIBUTES, DEPTH, Primitive, Span, TEXTURE},
     framebuffer::{self, Memory},
+    lod::{self, Coordinates, Position, Signals},
 };
 
 const P: u32 = 0;
@@ -17,12 +18,24 @@ const B: u32 = 3;
 const NOISE: u32 = 7;
 const NO_DITHER: u32 = 3;
 
+type Values = [i32; ATTRIBUTES];
+
 struct Gradients {
-    step: [i32; 5],
-    correct_x: [i32; 5],
-    correct_y: [i32; 5],
+    step: Values,
+    correct_x: Values,
+    correct_y: Values,
     slope: u32,
     encoded: u32,
+}
+
+struct Row {
+    y: i32,
+    x: i32,
+    step: i32,
+    length: i32,
+    span_length: i32,
+    values: Values,
+    following: Option<Position>,
 }
 
 struct Pass {
@@ -30,7 +43,7 @@ struct Pass {
     wrapped: bool,
 }
 
-fn random(seed: &mut u32) -> i32 {
+pub(super) fn random(seed: &mut u32) -> i32 {
     *seed = seed.wrapping_mul(0x343FD).wrapping_add(0x0026_9EC3);
     ((*seed >> 16) & 0x7FFF) as i32
 }
@@ -39,7 +52,7 @@ fn rgb(color: Rgba) -> [i32; 3] {
     [color[0], color[1], color[2]]
 }
 
-fn correct_shade(values: &[i32; 5], coverage: Coverage, gradients: &Gradients) -> Rgba {
+fn correct_shade(values: &Values, coverage: Coverage, gradients: &Gradients) -> Rgba {
     let mut shade = [0; 4];
     for (channel, output) in shade.iter_mut().enumerate() {
         let value = values[channel] >> 14;
@@ -71,18 +84,29 @@ fn correct_depth(value: i32, coverage: Coverage, gradients: &Gradients) -> u32 {
     }
 }
 
-fn advance(values: &mut [i32; 5], step: &[i32; 5], count: i32) {
+fn advance(values: &mut Values, step: &Values, count: i32) {
     for (value, step) in values.iter_mut().zip(step) {
         *value = value.wrapping_add(step.wrapping_mul(count));
     }
 }
 
-fn rows(primitive: &Primitive) -> impl Iterator<Item = &Span> {
-    let (first, last) = (primitive.first, primitive.last);
+fn visible(primitive: &Primitive, span: &Span) -> bool {
+    span.valid && span.y >= primitive.first && span.y <= primitive.last
+}
+
+pub(super) fn rows(primitive: &Primitive) -> impl Iterator<Item = &Span> {
     primitive
         .spans
         .iter()
-        .filter(move |span| span.valid && span.y >= first && span.y <= last)
+        .filter(move |span| visible(primitive, span))
+}
+
+pub(super) fn texture_step(values: &Values, step: &Values) -> Values {
+    let mut next = *values;
+    for index in TEXTURE..ATTRIBUTES {
+        next[index] = next[index].wrapping_add(step[index]);
+    }
+    next
 }
 
 impl Rdp {
@@ -92,12 +116,12 @@ impl Rdp {
         match self.modes.cycle_type() {
             FILL => self.fill(primitive, &mut memory),
             ONE_CYCLE | TWO_CYCLE => self.shade(primitive, &mut memory),
-            _ => {}
+            _ => self.copy(primitive, &mut memory),
         }
         self.hidden = hidden;
     }
 
-    fn pixel(&self, y: i32, x: i32) -> u32 {
+    pub(super) fn pixel(&self, y: i32, x: i32) -> u32 {
         (self.color_image.width as i32)
             .wrapping_mul(y)
             .wrapping_add(x) as u32
@@ -137,7 +161,10 @@ impl Rdp {
         }
         gradients.encoded = depth::encode_slope(gradients.slope);
         let two = self.modes.cycle_type() == TWO_CYCLE;
-        for span in rows(primitive) {
+        for (index, span) in primitive.spans.iter().enumerate() {
+            if !visible(primitive, span) {
+                continue;
+            }
             let masks = coverage::masks(span, flip);
             let mut values = span.values;
             if constant {
@@ -148,29 +175,110 @@ impl Rdp {
             } else {
                 (span.right - span.left, span.unclipped - span.right)
             };
-            if skipped != 0 {
-                advance(&mut values, &gradients.step, skipped & 0xFFF);
-            }
-            let start = (span.y, span.right, if flip { 1 } else { -1 });
+            let skipped = skipped & 0xFFF;
+            advance(&mut values, &gradients.step, skipped);
+            let following = primitive
+                .spans
+                .get(index + 1)
+                .filter(|next| visible(primitive, next))
+                .map(|next| lod::texture(&next.values));
+            let row = Row {
+                y: span.y,
+                x: span.right,
+                step: if flip { 1 } else { -1 },
+                length,
+                span_length: length + skipped,
+                values,
+                following,
+            };
             if two {
-                self.two_cycle(memory, &masks, start, length, values, &gradients);
+                self.two_cycle(memory, &masks, row, primitive, &gradients);
             } else {
-                self.one_cycle(memory, &masks, start, length, values, &gradients);
+                self.one_cycle(memory, &masks, row, primitive, &gradients);
             }
         }
+    }
+
+    fn one_cycle_level(&self, ahead: Coordinates, far: Position, levels: u32) -> lod::Level {
+        self.level(lod::lod(ahead, &[self.divided(far)]), levels)
+    }
+
+    fn two_cycle_level(
+        &self,
+        current: Coordinates,
+        position: Position,
+        step: Position,
+        below: Position,
+        levels: u32,
+    ) -> lod::Level {
+        let next = self.divided(lod::offset(position, step, 1));
+        let below = self.divided(lod::offset(position, below, 1));
+        self.level(lod::lod(current, &[next, below]), levels)
     }
 
     fn one_cycle(
         &mut self,
         memory: &mut Memory,
         masks: &[u8; coverage::WIDTH],
-        (y, mut x, step): (i32, i32, i32),
-        length: i32,
-        mut values: [i32; 5],
+        row: Row,
+        primitive: &Primitive,
         gradients: &Gradients,
     ) {
-        for _ in 0..=length {
+        let Row {
+            y,
+            mut x,
+            step,
+            length,
+            span_length,
+            mut values,
+            following,
+        } = row;
+        let stage = self.combine.0[1];
+        let complete = stage.uses_texel1();
+        let enabled = self.levels_enabled();
+        let detailed = enabled || stage.uses_lod_fraction();
+        let (base, levels) = (primitive.tile, primitive.levels);
+        let texture_step = lod::texture(&gradients.step);
+        let mut signals = Signals::new(span_length);
+        let (mut tile, mut next_tile, mut fraction) = (base, base, 0);
+        let mut texel = [0; 4];
+        for index in 0..=length {
             let pixel = self.pixel(y, x);
+            signals.at(index, length);
+            let position = lod::texture(&values);
+            let (ahead, far) = lod::current_positions(position, texture_step, following, &signals);
+            let ahead = self.divided(ahead);
+            let current = self.divided(position);
+            if complete && index > 0 {
+                self.inputs.lod_fraction = fraction;
+            } else if detailed {
+                let level = self.one_cycle_level(ahead, far, levels);
+                self.inputs.lod_fraction = level.fraction;
+                if enabled {
+                    tile = self.level_tile(base, level, levels);
+                }
+            }
+            if !complete {
+                self.inputs.texel0 = self.texel_at(current, tile, 0, [0; 4]);
+            } else {
+                if index == 0 {
+                    texel = self.texel_at(current, tile, 0, [0; 4]);
+                }
+                self.inputs.texel0 = texel;
+                signals.shift(index, length);
+                if detailed {
+                    let advanced = lod::offset(position, texture_step, 1);
+                    let (next, far) =
+                        lod::next_positions(advanced, texture_step, following, &signals);
+                    let level = self.one_cycle_level(self.divided(next), far, levels);
+                    fraction = level.fraction;
+                    if enabled {
+                        next_tile = self.level_tile(base, level, levels);
+                    }
+                }
+                texel = self.texel_at(ahead, next_tile, 0, [0; 4]);
+                self.inputs.texel1 = texel;
+            }
             let coverage = coverage::decode(masks[x as usize]);
             self.inputs.shade = correct_shade(&values, coverage, gradients);
             let z = correct_depth(values[DEPTH], coverage, gradients);
@@ -203,19 +311,77 @@ impl Rdp {
         &mut self,
         memory: &mut Memory,
         masks: &[u8; coverage::WIDTH],
-        (y, mut x, step): (i32, i32, i32),
-        length: i32,
-        mut values: [i32; 5],
+        row: Row,
+        primitive: &Primitive,
         gradients: &Gradients,
     ) {
+        let Row {
+            y,
+            mut x,
+            step,
+            length,
+            span_length,
+            mut values,
+            following,
+        } = row;
+        let [first_stage, second_stage] = self.combine.0;
+        let enabled = self.levels_enabled();
+        let detailed =
+            enabled || first_stage.uses_lod_fraction() || second_stage.uses_lod_fraction();
+        let (base, levels, below) = (primitive.tile, primitive.levels, primitive.texture_dy);
+        let texture_step = lod::texture(&gradients.step);
+        let (mut tile, mut second_tile, mut last_tile) = (base, (base + 1) & 7, base);
+        let mut fraction = self.inputs.lod_fraction;
+        let position = lod::texture(&values);
+        let current = self.divided(position);
+        if detailed {
+            let level = self.two_cycle_level(current, position, texture_step, below, levels);
+            self.inputs.lod_fraction = level.fraction;
+            if enabled {
+                (tile, second_tile) = self.level_tiles(base, level, levels);
+            }
+        }
         let mut coverage = coverage::decode(masks[x as usize]);
         self.inputs.shade = correct_shade(&values, coverage, gradients);
+        self.inputs.texel0 = self.texel_at(current, tile, 0, self.inputs.texel0);
+        self.inputs.texel1 = self.texel_at(current, second_tile, 1, self.inputs.texel0);
         let (mut color_dither, mut alpha_dither) = self.dither(x, y);
         self.combine_first(alpha_dither, coverage.count);
         for index in 0..=length {
+            let advanced = lod::offset(lod::texture(&values), texture_step, 1);
+            let ahead = self.divided(advanced);
+            let start = following.filter(|_| index == length && span_length >= 3);
+            let next = if let Some(start) = start {
+                let second = self.divided(start);
+                let under = self.divided(lod::offset(start, below, 1));
+                if detailed {
+                    let level = self.level(lod::lod(second, &[under]), levels);
+                    fraction = level.fraction;
+                    if enabled {
+                        tile = self.level_tile(base, level, levels);
+                        let beside = self.divided(lod::offset(start, texture_step, 1));
+                        let level = self.level(lod::lod(second, &[under, beside]), levels);
+                        last_tile = self.level_tile(base, level, levels);
+                    }
+                }
+                let texel = self.texel_at(ahead, tile, 0, [0; 4]);
+                (texel, self.texel_at(second, last_tile, 0, texel))
+            } else {
+                if detailed {
+                    let level = self.two_cycle_level(ahead, advanced, texture_step, below, levels);
+                    fraction = level.fraction;
+                    if enabled {
+                        (tile, second_tile) = self.level_tiles(base, level, levels);
+                    }
+                }
+                let texel = self.texel_at(ahead, tile, 0, [0; 4]);
+                (texel, self.texel_at(ahead, second_tile, 1, texel))
+            };
             let pixel = self.pixel(y, x);
             let z = correct_depth(values[DEPTH], coverage, gradients);
             let mut count = coverage.count;
+            self.inputs.texel0 = self.inputs.texel1;
+            self.inputs.texel1 = next.0;
             self.combine_final(alpha_dither, &mut count);
             let read = self.read(memory, pixel);
             let pass = self.depth_test(memory, pixel, z, gradients, &mut count, read.coverage);
@@ -230,12 +396,14 @@ impl Rdp {
             }
             self.latches.memory = read;
             x += step;
-            for channel in 0..DEPTH {
+            for channel in (0..DEPTH).chain(TEXTURE..ATTRIBUTES) {
                 values[channel] = values[channel].wrapping_add(gradients.step[channel]);
             }
-            let next = if index < length { masks[x as usize] } else { 0 };
-            coverage = coverage::decode(next);
+            let mask = if index < length { masks[x as usize] } else { 0 };
+            coverage = coverage::decode(mask);
             self.inputs.shade = correct_shade(&values, coverage, gradients);
+            (self.inputs.texel0, self.inputs.texel1) = next;
+            self.inputs.lod_fraction = fraction;
             let alpha = self.combine_first(alpha_dither, coverage.count);
             if let Some(pass) = pass
                 && self.alpha_test(alpha)

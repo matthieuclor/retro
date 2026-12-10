@@ -1,15 +1,22 @@
 mod blender;
 mod combiner;
+mod copy;
 mod coverage;
 mod depth;
 mod edge;
 mod framebuffer;
+mod lod;
 mod render;
+mod texture;
+mod tile;
+mod tmem;
 
 use blender::Shift;
 use combiner::{Combine, Inputs, Rgba};
 use edge::{Clip, Setup};
 use framebuffer::{Image, Read};
+use tile::Tile;
+use tmem::{Load, Tmem};
 
 const ADDRESS_MASK: u32 = 0x00FF_FFFF;
 const ONE_CYCLE: u64 = 0;
@@ -80,6 +87,11 @@ pub struct Rdp {
     primitive_slope: i32,
     latches: Latches,
     hidden: Vec<u8>,
+    texture_image: tile::Image,
+    tiles: [Tile; 8],
+    tmem: Tmem,
+    convert: [i32; 4],
+    min_level: i32,
 }
 
 fn length(command: u64) -> usize {
@@ -93,6 +105,10 @@ fn length(command: u64) -> usize {
         0x24 | 0x25 => 2,
         _ => 1,
     }
+}
+
+fn signed9(value: i32) -> i32 {
+    (value << 23) >> 23
 }
 
 fn unpack(word: u64) -> Rgba {
@@ -112,7 +128,12 @@ impl Rdp {
             0x08..=0x0F => self.draw(&Setup::triangle(&words), rdram),
             0x24 | 0x25 | 0x36 => {
                 let inclusive = matches!(self.modes.cycle_type(), COPY | FILL);
-                self.draw(&Setup::rectangle(words[0], inclusive), rdram);
+                let setup = if command == 0x36 {
+                    Setup::rectangle(words[0], inclusive)
+                } else {
+                    Setup::texture_rectangle(&words, inclusive, command == 0x25)
+                };
+                self.draw(&setup, rdram);
             }
             0x29 => return true,
             0x2A => {
@@ -129,6 +150,8 @@ impl Rdp {
                 self.inputs.key_scale[0] = field(0, 0xFF);
             }
             0x2C => {
+                self.convert =
+                    [45, 36, 27, 18].map(|shift| (signed9(field(shift, 0x1FF)) << 1) + 1);
                 self.inputs.k4 = field(9, 0x1FF);
                 self.inputs.k5 = field(0, 0x1FF);
             }
@@ -138,15 +161,33 @@ impl Rdp {
                 self.primitive_slope = field(0, 0xFFFF);
             }
             0x2F => self.modes = Modes(word),
+            0x30 | 0x33 | 0x34 => {
+                let index = ((word >> 24) & 7) as usize;
+                let kind = match command {
+                    0x30 => Load::Tlut,
+                    0x33 => Load::Block,
+                    _ => Load::Tile,
+                };
+                self.tiles[index].resize(word);
+                let mut hidden = std::mem::take(&mut self.hidden);
+                let memory = framebuffer::Memory::new(rdram, &mut hidden);
+                self.tmem
+                    .load(&memory, &self.texture_image, &self.tiles[index], kind, word);
+                self.hidden = hidden;
+            }
+            0x32 => self.tiles[((word >> 24) & 7) as usize].resize(word),
+            0x35 => self.tiles[((word >> 24) & 7) as usize].set(word),
             0x37 => self.fill_color = word as u32,
             0x38 => self.fog_color = unpack(word),
             0x39 => self.blend_color = unpack(word),
             0x3A => {
                 self.inputs.primitive = unpack(word);
                 self.inputs.primitive_lod_fraction = field(32, 0xFF);
+                self.min_level = field(40, 0x1F);
             }
             0x3B => self.inputs.environment = unpack(word),
             0x3C => self.combine = Combine::decode(word),
+            0x3D => self.texture_image = tile::Image::decode(word),
             0x3E => self.depth_image = word as u32 & ADDRESS_MASK,
             0x3F => {
                 self.color_image = Image {

@@ -1,6 +1,7 @@
 pub const SHADE: usize = 4;
 pub const DEPTH: usize = 4;
-const ATTRIBUTES: usize = 5;
+pub const TEXTURE: usize = 5;
+pub const ATTRIBUTES: usize = 8;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Attribute {
@@ -46,11 +47,17 @@ pub struct Setup {
     pub low_slope: i32,
     pub major_slope: i32,
     pub middle_slope: i32,
+    pub tile: usize,
+    pub levels: u32,
     pub attributes: [Attribute; ATTRIBUTES],
 }
 
 fn sign_extend(value: i32, bits: u32) -> i32 {
     (value << (32 - bits)) >> (32 - bits)
+}
+
+fn signed16(value: i32) -> i32 {
+    i32::from(value as i16)
 }
 
 fn half(word: u64, index: usize) -> i32 {
@@ -68,22 +75,22 @@ impl Setup {
         let mut attributes = [Attribute::default(); ATTRIBUTES];
         let command = header >> 56;
         let mut next = 4;
-        if command & 4 != 0 {
-            let shade = &words[next..next + 8];
-            for (channel, attribute) in attributes[..SHADE].iter_mut().enumerate() {
+        for (flag, range) in [(4, 0..SHADE), (2, TEXTURE..ATTRIBUTES)] {
+            if command & flag == 0 {
+                continue;
+            }
+            let block = &words[next..next + 8];
+            for (index, attribute) in attributes[range].iter_mut().enumerate() {
                 let join = |integer: u64, fraction: u64| {
-                    (half(integer, channel) << 16) | half(fraction, channel)
+                    (half(integer, index) << 16) | half(fraction, index)
                 };
                 *attribute = Attribute {
-                    value: join(shade[0], shade[2]),
-                    dx: join(shade[1], shade[3]),
-                    de: join(shade[4], shade[6]),
-                    dy: join(shade[5], shade[7]),
+                    value: join(block[0], block[2]),
+                    dx: join(block[1], block[3]),
+                    de: join(block[4], block[6]),
+                    dy: join(block[5], block[7]),
                 };
             }
-            next += 8;
-        }
-        if command & 2 != 0 {
             next += 8;
         }
         if command & 1 != 0 {
@@ -102,8 +109,31 @@ impl Setup {
             low_slope,
             major_slope,
             middle_slope,
+            tile: ((header >> 48) & 7) as usize,
+            levels: ((header >> 51) & 7) as u32,
             attributes,
         }
+    }
+
+    pub fn texture_rectangle(words: &[u64], inclusive: bool, flipped: bool) -> Self {
+        let mut setup = Self::rectangle(words[0], inclusive);
+        setup.tile = ((words[0] >> 24) & 7) as usize;
+        let field = |shift: u32| ((words[1] >> shift) & 0xFFFF) as i32;
+        let (s_step, t_step) = (signed16(field(16)) << 11, signed16(field(0)) << 11);
+        let (along_x, along_y) = if flipped {
+            ([0, t_step], [s_step, 0])
+        } else {
+            ([s_step, 0], [0, t_step])
+        };
+        for (index, value) in [field(48), field(32)].into_iter().enumerate() {
+            setup.attributes[TEXTURE + index] = Attribute {
+                value: value << 16,
+                dx: along_x[index],
+                de: along_y[index],
+                dy: along_y[index],
+            };
+        }
+        setup
     }
 
     pub fn rectangle(word: u64, inclusive: bool) -> Self {
@@ -140,12 +170,15 @@ pub struct Span {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Primitive {
     pub flip: bool,
+    pub tile: usize,
+    pub levels: u32,
     pub first: i32,
     pub last: i32,
     pub spans: Vec<Span>,
     pub step: [i32; ATTRIBUTES],
     pub correct_x: [i32; ATTRIBUTES],
     pub correct_y: [i32; ATTRIBUTES],
+    pub texture_dy: [i32; 3],
     pub depth_slope: i32,
 }
 
@@ -192,6 +225,9 @@ pub fn walk(setup: &Setup, clip: &Clip) -> Primitive {
     let attributes = setup.attributes;
     let mut primitive = Primitive {
         flip,
+        tile: setup.tile,
+        levels: setup.levels,
+        texture_dy: [0, 1, 2].map(|index| attributes[TEXTURE + index].dy & !0x7FFF),
         depth_slope: depth_slope(attributes[DEPTH].dx, attributes[DEPTH].dy),
         ..Primitive::default()
     };

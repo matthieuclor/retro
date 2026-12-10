@@ -167,3 +167,17 @@ fn rounds_channels_up_below_the_dither_threshold() {
     assert_eq!(dither(0, [0x0B, 0x0F, 0xFC], 3), [0x0B, 0x10, 0xFF]);
     assert_eq!(dither(2, [0x0B, 0x0B, 0x0B], 0o321), [0x10, 0x10, 0x0B]);
 }
+
+#[test]
+fn copies_bytes_and_cleans_odd_hidden_bits() {
+    let mut rdram = [0; 4];
+    let mut hidden = vec![3; 2];
+    let mut memory = Memory::new(&mut rdram, &mut hidden);
+
+    memory.copy8(0, 0x12);
+    memory.copy8(3, 0x34);
+    memory.copy8(4, 0x56);
+
+    assert_eq!(rdram, [0x12, 0, 0, 0x34]);
+    assert_eq!(hidden, [3, CLEAN]);
+}

@@ -43,3 +43,43 @@ fn clips_lows_and_keeps_highs_beyond_the_coordinate_range() {
 
     assert_eq!((primitive.first, primitive.last), (0x400, 8));
 }
+
+#[test]
+fn swaps_texture_steps_for_flipped_rectangles() {
+    let words = [
+        (16 << 44) | (8 << 32) | (2 << 24),
+        (0x20 << 48) | (0x40 << 32) | (0x400 << 16) | 0x200,
+    ];
+
+    let plain = Setup::texture_rectangle(&words, false, false);
+    let flipped = Setup::texture_rectangle(&words, false, true);
+
+    assert_eq!(plain.tile, 2);
+    assert_eq!(
+        plain.attributes[TEXTURE],
+        Attribute {
+            value: 0x20 << 16,
+            dx: 0x400 << 11,
+            de: 0,
+            dy: 0,
+        }
+    );
+    assert_eq!(
+        flipped.attributes[TEXTURE],
+        Attribute {
+            value: 0x20 << 16,
+            dx: 0,
+            de: 0x400 << 11,
+            dy: 0x400 << 11,
+        }
+    );
+    assert_eq!(
+        flipped.attributes[TEXTURE + 1],
+        Attribute {
+            value: 0x40 << 16,
+            dx: 0x200 << 11,
+            de: 0,
+            dy: 0,
+        }
+    );
+}

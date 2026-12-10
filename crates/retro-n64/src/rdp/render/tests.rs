@@ -36,9 +36,9 @@ fn mux(cycle: u32, input: u32, value: u64) -> u64 {
 
 fn gradients() -> Gradients {
     Gradients {
-        step: [0; 5],
-        correct_x: [0; 5],
-        correct_y: [0; 5],
+        step: [0; ATTRIBUTES],
+        correct_x: [0; ATTRIBUTES],
+        correct_y: [0; ATTRIBUTES],
         slope: 0,
         encoded: 0,
     }
@@ -69,7 +69,16 @@ fn corrects_shade_with_the_coverage_offsets() {
     let mut gradients = gradients();
     gradients.correct_x[1] = 4;
     gradients.correct_y[1] = 8;
-    let values = [0x00FF_0000, 0x0080_0000, 0x0180_0000, 0x0100_0000, 0];
+    let values = [
+        0x00FF_0000,
+        0x0080_0000,
+        0x0180_0000,
+        0x0100_0000,
+        0,
+        0,
+        0,
+        0,
+    ];
     let partial = Coverage {
         count: 4,
         center: false,
@@ -106,11 +115,11 @@ fn corrects_and_clamps_depth() {
 
 #[test]
 fn advances_attributes_with_wrapping() {
-    let mut values = [1, 2, 3, 4, i32::MAX];
+    let mut values = [1, 2, 3, 4, i32::MAX, 0, 0, 0];
 
-    advance(&mut values, &[1, -1, 0, 2, 1], 3);
+    advance(&mut values, &[1, -1, 0, 2, 1, 0, 0, 0], 3);
 
-    assert_eq!(values, [4, -1, 3, 10, i32::MIN + 2]);
+    assert_eq!(values, [4, -1, 3, 10, i32::MIN + 2, 0, 0, 0]);
 }
 
 #[test]

@@ -291,3 +291,99 @@ fn draws_clipped_right_major_triangles_at_a_constant_depth() {
     assert_eq!(pixels[..4], [0, 0, 0xF803, 0xF803]);
     assert_eq!(pixels[4..8], [0, 0, 0xF803, 0xF803]);
 }
+
+fn combine(first: [u64; 8], second: [u64; 8]) -> u64 {
+    let [a0, b0, c0, d0, alpha_a0, alpha_b0, alpha_c0, alpha_d0] = first;
+    let [a1, b1, c1, d1, alpha_a1, alpha_b1, alpha_c1, alpha_d1] = second;
+    (0x3C << 56)
+        | (a0 << 52)
+        | (c0 << 47)
+        | (alpha_a0 << 44)
+        | (alpha_c0 << 41)
+        | (a1 << 37)
+        | (c1 << 32)
+        | (b0 << 28)
+        | (b1 << 24)
+        | (alpha_a1 << 21)
+        | (alpha_c1 << 18)
+        | (d0 << 15)
+        | (alpha_b0 << 12)
+        | (alpha_d0 << 9)
+        | (d1 << 6)
+        | (alpha_b1 << 3)
+        | alpha_d1
+}
+
+const LEVELS: u64 = 1 << 48;
+const DETAIL: u64 = 1 << 50;
+const BILERP0: u64 = 1 << 43;
+const SCALED: [u16; 8] = [0x8001; 8];
+
+fn textured(modes: u64, combine: u64) -> Vec<u16> {
+    let mut rdram = vec![0; 0x200];
+    for pixel in rdram[0x100..0x120].chunks_mut(2) {
+        pixel.copy_from_slice(&[0xF8, 0x01]);
+    }
+    let commands = [
+        scissor(0, 0, 4, 4),
+        (0x2F << 56) | modes | NO_DITHERING | BILERP0,
+        color_image(2, 4, 0),
+        (0x3D << 56) | (2 << 51) | (3 << 32) | 0x100,
+        (0x35 << 56) | (2 << 51) | (1 << 41),
+        (0x34 << 56) | (12 << 12) | 12,
+        combine,
+        RED,
+        (0x24 << 56) | (16 << 44) | (8 << 32),
+        (0x200 << 16) | 0x200,
+    ];
+    draw(&commands, &mut rdram);
+    rdram[..16]
+        .chunks(2)
+        .map(|pixel| u16::from_be_bytes([pixel[0], pixel[1]]))
+        .collect()
+}
+
+#[test]
+fn scales_one_cycle_texels_by_the_level_of_detail_fraction() {
+    let texel0 = combine([8, 8, 31, 7, 7, 7, 7, 3], [1, 8, 13, 7, 7, 7, 7, 3]);
+    let texel1 = combine([8, 8, 31, 7, 7, 7, 7, 3], [2, 8, 13, 7, 7, 7, 7, 3]);
+
+    assert_eq!(textured(DETAIL, texel0), SCALED);
+    assert_eq!(textured(DETAIL | LEVELS, texel0), SCALED);
+    assert_eq!(textured(DETAIL | LEVELS, texel1), SCALED);
+    assert_eq!(textured(0, texel1), [0xF801; 8]);
+}
+
+#[test]
+fn scales_two_cycle_texels_by_the_level_of_detail_fraction() {
+    let scaled = combine([1, 8, 13, 7, 7, 7, 7, 3], [8, 8, 31, 0, 7, 7, 7, 0]);
+    let modes = (TWO_CYCLE << 52) | DETAIL;
+
+    assert_eq!(textured(modes, scaled), SCALED);
+    assert_eq!(textured(modes | LEVELS, scaled), SCALED);
+}
+
+#[test]
+fn loads_texture_blocks() {
+    let mut rdram = vec![0; 0x20];
+    rdram[0x10..0x18].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut rdp = Rdp::default();
+    for word in [
+        (0x3D << 56) | (1 << 51) | (7 << 32) | 0x10,
+        (0x35 << 56) | (1 << 51),
+        (0x33 << 56) | (7 << 12) | 0x800,
+    ] {
+        rdp.push(word, &mut rdram);
+    }
+
+    assert_eq!(rdp.tmem.texel(&rdp.tiles[0], 5, 0), [6; 4]);
+}
+
+#[test]
+fn passes_texels_through_without_level_of_detail() {
+    let one = combine([8, 8, 31, 7, 7, 7, 7, 3], [8, 8, 31, 2, 7, 7, 7, 3]);
+    let two = combine([8, 8, 31, 1, 7, 7, 7, 3], [8, 8, 31, 0, 7, 7, 7, 0]);
+
+    assert_eq!(textured(0, one), [0xF801; 8]);
+    assert_eq!(textured(TWO_CYCLE << 52, two), [0xF801; 8]);
+}
