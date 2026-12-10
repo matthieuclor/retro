@@ -14,6 +14,7 @@ const STATS_INTERVAL = 500;
 let wasm = null;
 let handle = 0;
 let context = null;
+let image = null;
 let pressed = null;
 let axes = null;
 let ring = null;
@@ -140,6 +141,7 @@ function draw() {
   }
   stats.frames += 1;
   const pointer = wasm.retro_frame(handle);
-  const pixels = new Uint8ClampedArray(wasm.memory.buffer, pointer, width * height * 4);
-  context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  if (image?.width !== width || image?.height !== height) image = new ImageData(width, height);
+  image.data.set(new Uint8Array(wasm.memory.buffer, pointer, width * height * 4));
+  context.putImageData(image, 0, 0);
 }
