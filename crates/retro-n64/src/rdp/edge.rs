@@ -219,7 +219,7 @@ fn depth_slope(dzdx: i32, dzdy: i32) -> i32 {
     }
 }
 
-pub fn walk(setup: &Setup, clip: &Clip) -> Primitive {
+pub fn walk(setup: &Setup, clip: &Clip, copy: bool) -> Primitive {
     let flip = setup.flip;
     let major_negative = setup.major_slope < 0;
     let attributes = setup.attributes;
@@ -244,7 +244,9 @@ pub fn walk(setup: &Setup, clip: &Clip) -> Primitive {
         primitive.step[index] = step;
         primitive.correct_x[index] = sign_extend(step >> shift, bits);
         primitive.correct_y[index] = sign_extend(attribute.dy >> shift, bits);
-        step_x[index] = (attribute.dx >> 8) & !1;
+        if !copy {
+            step_x[index] = (attribute.dx >> 8) & !1;
+        }
         if offset {
             let (de, dy) = (attribute.de & !0x1FF, attribute.dy & !0x1FF);
             difference[index] = de

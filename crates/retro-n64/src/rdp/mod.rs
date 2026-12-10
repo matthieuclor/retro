@@ -203,7 +203,7 @@ impl Rdp {
     }
 
     fn draw(&mut self, setup: &Setup, rdram: &mut [u8]) {
-        let primitive = edge::walk(setup, &self.clip);
+        let primitive = edge::walk(setup, &self.clip, self.modes.cycle_type() == COPY);
         self.render(&primitive, rdram);
     }
 }

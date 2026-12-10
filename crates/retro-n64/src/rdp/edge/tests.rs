@@ -25,7 +25,7 @@ fn keeps_negative_lows_and_clips_negative_highs() {
         ..Setup::default()
     };
 
-    let primitive = walk(&setup, &clip());
+    let primitive = walk(&setup, &clip(), false);
 
     assert_eq!((primitive.first, primitive.last), (0, -1));
 }
@@ -39,9 +39,30 @@ fn clips_lows_and_keeps_highs_beyond_the_coordinate_range() {
         ..Setup::default()
     };
 
-    let primitive = walk(&setup, &clip());
+    let primitive = walk(&setup, &clip(), false);
 
     assert_eq!((primitive.first, primitive.last), (0x400, 8));
+}
+
+#[test]
+fn ignores_the_subpixel_attribute_correction_in_copy_mode() {
+    let mut setup = Setup {
+        flip: true,
+        low: 16,
+        middle: 16,
+        major_x: (4 << 16) | 0x8000,
+        middle_x: (4 << 16) | 0x8000,
+        low_x: (4 << 16) | 0x8000,
+        ..Setup::default()
+    };
+    let flat = walk(&setup, &clip(), false);
+    setup.attributes[TEXTURE].dx = 1 << 21;
+
+    let shaded = walk(&setup, &clip(), false);
+    let copied = walk(&setup, &clip(), true);
+
+    assert_ne!(shaded.spans[0].values, flat.spans[0].values);
+    assert_eq!(copied.spans[0].values, flat.spans[0].values);
 }
 
 #[test]
