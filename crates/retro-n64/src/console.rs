@@ -1,4 +1,4 @@
-use crate::{Bus, Cpu, RamSize, Rom, Rsp, Unimplemented};
+use crate::{Bus, Controller, Cpu, RamSize, Rom, Rsp, Unimplemented};
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
 const RSP_STEPS: u8 = 2;
@@ -34,6 +34,10 @@ impl Console {
 
     pub fn bus(&self) -> &Bus {
         &self.bus
+    }
+
+    pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
+        self.bus.set_controller(port, controller);
     }
 
     pub fn step(&mut self) -> Result<(), Unimplemented> {
@@ -106,6 +110,25 @@ mod tests {
         console.run(1).unwrap();
 
         assert_eq!(console.cpu().pc(), VECTOR);
+    }
+
+    #[test]
+    fn reports_the_controller_plugged_by_the_frontend() {
+        let mut console = console(&[LOOP, 0]);
+        console.set_controller(
+            0,
+            Some(Controller {
+                buttons: Controller::Z,
+                ..Controller::default()
+            }),
+        );
+        console.bus.write_u32(0x1FC0_07C0, 0xFF01_0401);
+        console.bus.write_u32(0x1FC0_07C8, 0xFE00_0000);
+        console.bus.write_u32(0x1FC0_07FC, 1);
+
+        console.bus.write_u32(0x0480_0004, 0x1FC0_07C0);
+
+        assert_eq!(console.bus().read_u32(0x1FC0_07C4), 0x2000_0000);
     }
 
     #[test]

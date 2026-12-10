@@ -3,6 +3,8 @@ mod dp;
 mod map;
 mod mi;
 mod pi;
+mod pif;
+mod si;
 mod sp;
 mod vi;
 
@@ -12,13 +14,14 @@ use dp::Dp;
 use map::{Target, decode};
 use mi::Mi;
 use pi::Pi;
+use pif::Pif;
+use si::Si;
 use sp::Sp;
 use vi::Vi;
 
-use crate::{Rdp, Rom};
+use crate::{Controller, Rdp, Rom};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
-const PIF_RAM_SIZE: usize = 0x40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RamSize {
@@ -39,7 +42,6 @@ impl RamSize {
 struct Registers {
     ai: [u32; 8],
     ri: [u32; 8],
-    si: [u32; 16],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,12 +49,13 @@ pub struct Bus {
     rdram: Vec<u8>,
     dmem: Vec<u8>,
     imem: Vec<u8>,
-    pif_ram: [u8; PIF_RAM_SIZE],
+    pif: Pif,
     cartridge: Vec<u8>,
     registers: Registers,
     mi: Mi,
     vi: Vi,
     pi: Pi,
+    si: Si,
     sp: Sp,
     dp: Dp,
     rdp: Rdp,
@@ -64,12 +67,13 @@ impl Bus {
             rdram: vec![0; ram.bytes()],
             dmem: vec![0; RSP_MEMORY_SIZE],
             imem: vec![0; RSP_MEMORY_SIZE],
-            pif_ram: [0; PIF_RAM_SIZE],
+            pif: Pif::default(),
             cartridge: rom.data().to_vec(),
             registers: Registers::default(),
             mi: Mi::default(),
             vi: Vi::default(),
             pi: Pi::default(),
+            si: Si::default(),
             sp: Sp::default(),
             dp: Dp::default(),
             rdp: Rdp::default(),
@@ -117,7 +121,7 @@ impl Bus {
             Interface::Dp => self.read_dp(index),
             Interface::Ai => self.registers.ai[index],
             Interface::Ri => self.registers.ri[index],
-            Interface::Si => self.registers.si[index],
+            Interface::Si => self.read_si(index),
         }
     }
 
@@ -125,6 +129,10 @@ impl Bus {
         if self.vi.tick(cycles) {
             self.mi.raise(mi::VI);
         }
+    }
+
+    pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
+        self.pif.set_controller(port, controller);
     }
 
     pub fn interrupt_pending(&self) -> bool {
@@ -144,7 +152,7 @@ impl Bus {
             Interface::Dp => self.write_dp(index, value),
             Interface::Ai => self.registers.ai[index] = value,
             Interface::Ri => self.registers.ri[index] = value,
-            Interface::Si => self.registers.si[index] = value,
+            Interface::Si => self.write_si(index, value),
         }
     }
 
@@ -154,7 +162,7 @@ impl Bus {
             Target::Dmem(offset) => copy(&self.dmem, offset),
             Target::Imem(offset) => copy(&self.imem, offset),
             Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
-            Target::PifRam(offset) => copy(&self.pif_ram, offset),
+            Target::PifRam(offset) => copy(&self.pif.ram, offset),
             Target::Register(interface, index) if N <= 4 => {
                 let word = self.register(interface, index).to_be_bytes();
                 copy(&word, address as usize % 4)
@@ -168,7 +176,11 @@ impl Bus {
             Target::Rdram(offset) => paste(&mut self.rdram, offset, &bytes),
             Target::Dmem(offset) => paste(&mut self.dmem, offset, &bytes),
             Target::Imem(offset) => paste(&mut self.imem, offset, &bytes),
-            Target::PifRam(offset) => paste(&mut self.pif_ram, offset, &bytes),
+            Target::PifRam(offset) => {
+                paste(&mut self.pif.ram, offset, &bytes);
+                self.pif.written(offset, N);
+                self.si_complete();
+            }
             Target::Register(interface, index) => {
                 let mut word = [0; 4];
                 paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
