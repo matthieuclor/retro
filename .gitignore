@@ -1,2 +1,3 @@
 /target
 .DS_Store
+crates/retro-web/www/retro_web.wasm

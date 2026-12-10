@@ -1,4 +1,4 @@
-const WASM = new URL("../../../target/wasm32-unknown-unknown/release/retro_web.wasm", import.meta.url);
+const WASM = new URL("retro_web.wasm", import.meta.url);
 const MAX_DUE = 2;
 const AUDIO_LEAD = 0.05;
 const AUDIO_LATENCY = 0.3;

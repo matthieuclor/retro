@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo web
+wasm-opt -O3 target/wasm32-unknown-unknown/release/retro_web.wasm -o crates/retro-web/www/retro_web.wasm

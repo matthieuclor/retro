@@ -91,11 +91,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/crates/retro-web/www/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes and serves the repository root:
+To measure speed, run the bench on a ROM you own, natively or on the WebAssembly build. Both print the milliseconds per video field and a hash of the frame, which must stay identical between builds:
+
+```bash
+cargo run --release -p retro-n64 --example bench -- game.z64 900 150
+bin/web && node crates/retro-web/bench.mjs game.z64 900 150
+```
+
+To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page:
 
 ```bash
 gem install foreman
-brew install watchexec
+brew install watchexec binaryen
 foreman start -f Procfile.dev
 ```
 

@@ -13,7 +13,10 @@ cargo cov                                      # tests + coverage, fails under 1
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p retro-web --target wasm32-unknown-unknown -- -D warnings
 cargo web                                      # build retro-web to target/wasm32-unknown-unknown/release/retro_web.wasm
-foreman start -f Procfile.dev                  # rebuilds the wasm on change (watchexec) and serves http://localhost:8000/crates/retro-web/www/
+bin/web                                        # cargo web, then wasm-opt -O3 into crates/retro-web/www/retro_web.wasm
+cargo run --release -p retro-n64 --example bench -- <rom> [fields] [window]   # native ms/field and frame hash per window
+node crates/retro-web/bench.mjs <rom> [fields] [window]                       # same measure on the wasm build (after bin/web)
+foreman start -f Procfile.dev                  # runs bin/web on change (watchexec) and serves http://localhost:8000/
 cargo fmt --all
 cargo audit
 ```
@@ -35,4 +38,5 @@ A shared crate is extracted only when a second console actually needs it; until 
 - Console crates stay plain Rust libraries with no browser dependency, so they run and are debugged natively; web code goes in `retro-web`.
 - `retro-web` talks to JavaScript through a raw wasm ABI: `extern "C"` functions taking and returning numbers and pointers into wasm memory, no bindings crate. They live in `exports.rs`, compiled only for `wasm32`, and only forward to logic tested natively.
 - Pure logic is tested with a `#[cfg(test)] mod tests` at the bottom of its file; whole-system behaviour is tested in `tests/` with public test ROMs.
+- Performance work is measured with both benches before and after, and must keep every frame hash identical unless a behaviour change is intended.
 - A change is done when `cargo fmt`, clippy with `-D warnings` and `cargo cov` (100% line coverage) all pass. CI runs exactly these commands.

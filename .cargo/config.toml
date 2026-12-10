@@ -1,3 +1,6 @@
 [alias]
 cov = "llvm-cov --workspace --show-missing-lines --fail-under-lines 100"
 web = "build -p retro-web --release --target wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
