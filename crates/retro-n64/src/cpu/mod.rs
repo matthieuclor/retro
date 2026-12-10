@@ -44,6 +44,7 @@ pub struct Cpu {
     pc: u64,
     next_pc: u64,
     delay_slot: bool,
+    spinning: bool,
     ll_bit: bool,
     cop0: Cop0,
     tlb: Tlb,
@@ -62,6 +63,7 @@ impl Cpu {
             pc,
             next_pc: pc.wrapping_add(4),
             delay_slot: false,
+            spinning: false,
             ll_bit: false,
             cop0: Cop0::boot(),
             tlb: Tlb::default(),
@@ -91,6 +93,7 @@ impl Cpu {
         let pc = self.pc;
         let in_delay_slot = self.delay_slot;
         self.delay_slot = false;
+        self.spinning = false;
         self.cop0.tick();
         if self.cop0.interrupt_pending() {
             self.raise(Exception::Interrupt.into(), pc, in_delay_slot);
@@ -107,6 +110,22 @@ impl Cpu {
         if let Err(fault) = result {
             self.raise(fault, pc, in_delay_slot);
         }
+    }
+
+    pub fn idle(&self, bus: &Bus) -> bool {
+        self.spinning
+            && !self.cop0.interrupt_pending()
+            && self
+                .physical(self.pc, 4, false)
+                .is_ok_and(|address| bus.read_u32(address) == 0)
+    }
+
+    pub fn idle_cycles(&self) -> u64 {
+        self.cop0.ticks_to_timer()
+    }
+
+    pub fn skip(&mut self, cycles: u64) {
+        self.cop0.skip(cycles);
     }
 
     fn fetch(&self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {

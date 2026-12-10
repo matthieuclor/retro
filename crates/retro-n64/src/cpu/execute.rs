@@ -380,6 +380,7 @@ impl Cpu {
     pub(super) fn branch(&mut self, taken: bool, i: Instruction) -> Result<(), Fault> {
         if taken {
             self.next_pc = self.pc.wrapping_add(i.signed_immediate() << 2);
+            self.spinning = self.next_pc == self.pc.wrapping_sub(4);
         }
         self.delay_slot = true;
         Ok(())

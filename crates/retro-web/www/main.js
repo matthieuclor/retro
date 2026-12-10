@@ -1,6 +1,5 @@
 const WASM = new URL("../../../target/wasm32-unknown-unknown/release/retro_web.wasm", import.meta.url);
-const FIELD_RATE = 60 / 1.001;
-const MAX_FIELDS = 3;
+const MAX_DUE = 2;
 const AUDIO_LEAD = 0.05;
 const AUDIO_LATENCY = 0.3;
 
@@ -59,7 +58,8 @@ document.getElementById("rom").addEventListener("change", async (event) => {
 });
 
 function tick(now) {
-  due = Math.min(due + ((now - last) / 1000) * FIELD_RATE, MAX_FIELDS);
+  const rate = wasm.retro_field_rate(handle);
+  due = Math.min(due + ((now - last) / 1000) * rate, MAX_DUE);
   last = now;
   sendInput();
   while (due >= 1) {

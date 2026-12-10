@@ -1,4 +1,5 @@
 use super::Bus;
+use super::vi::{MPAL_CLOCK, NTSC_CLOCK, PAL_CLOCK};
 use crate::{Header, VideoStandard, physical_address};
 
 const BOOT_CODE: std::ops::Range<usize> = 0x40..0x1000;
@@ -24,11 +25,12 @@ impl Bus {
         if let Some(destination) = destination {
             self.rdram[destination..destination + code.len()].copy_from_slice(code);
         }
-        let tv_type = match header.video_standard() {
-            VideoStandard::Pal => 0,
-            VideoStandard::Ntsc => 1,
-            VideoStandard::Mpal => 2,
+        let (tv_type, clock) = match header.video_standard() {
+            VideoStandard::Pal => (0, PAL_CLOCK),
+            VideoStandard::Ntsc => (1, NTSC_CLOCK),
+            VideoStandard::Mpal => (2, MPAL_CLOCK),
         };
+        self.vi.set_clock(clock);
         self.write_u32(TV_TYPE_ADDRESS, tv_type);
         self.write_u32(ROM_TYPE_ADDRESS, CARTRIDGE);
         self.write_u32(ROM_BASE_ADDRESS, CARTRIDGE_BASE);
@@ -59,7 +61,11 @@ mod tests {
 
     #[test]
     fn leaves_the_boot_variables_for_libultra() {
-        for (destination, tv_type) in [(b'P', 0), (b'E', 1), (b'B', 2)] {
+        for (destination, tv_type, clock) in [
+            (b'P', 0, PAL_CLOCK),
+            (b'E', 1, NTSC_CLOCK),
+            (b'B', 2, MPAL_CLOCK),
+        ] {
             let mut bytes = test_rom().data().to_vec();
             bytes[0x3E] = destination;
             let rom = Rom::parse(&bytes).unwrap();
@@ -71,6 +77,7 @@ mod tests {
             assert_eq!(bus.read_u32(0x304), 0);
             assert_eq!(bus.read_u32(0x308), 0xB000_0000);
             assert_eq!(bus.read_u32(0x30C), 0);
+            assert_eq!(bus.vi.clock(), clock);
         }
     }
 

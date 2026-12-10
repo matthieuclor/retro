@@ -68,3 +68,8 @@ pub extern "C" fn retro_audio_frames(handle: *mut Emulator) -> usize {
 pub extern "C" fn retro_audio_rate(handle: *mut Emulator) -> u32 {
     emulator(handle).audio_rate()
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_field_rate(handle: *mut Emulator) -> f64 {
+    emulator(handle).field_rate()
+}

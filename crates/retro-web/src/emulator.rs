@@ -68,6 +68,10 @@ impl Emulator {
         &self.audio
     }
 
+    pub fn field_rate(&self) -> f64 {
+        self.console.as_ref().map_or(0.0, Console::field_rate)
+    }
+
     pub fn audio_rate(&self) -> u32 {
         self.console.as_ref().map_or(0, Console::audio_rate)
     }
@@ -109,6 +113,7 @@ mod tests {
 
         assert_eq!(emulator.run_frame(), Status::Empty);
         assert_eq!(emulator.audio_rate(), 0);
+        assert_eq!(emulator.field_rate(), 0.0);
 
         emulator.rom_buffer(8).fill(0x42);
 
@@ -152,6 +157,7 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1, 1));
         assert_eq!(emulator.audio_rate(), 48_681_818 / 9);
         assert_eq!(emulator.audio(), [0.0; 4]);
+        assert!(emulator.field_rate() > 0.0);
     }
 
     #[test]

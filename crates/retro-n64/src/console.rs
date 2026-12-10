@@ -10,6 +10,7 @@ pub struct Console {
     rsp: Rsp,
     bus: Bus,
     rsp_phase: u8,
+    cycles: u64,
 }
 
 impl Console {
@@ -22,6 +23,7 @@ impl Console {
             rsp: Rsp::default(),
             bus,
             rsp_phase: 0,
+            cycles: 0,
         }
     }
 
@@ -61,6 +63,11 @@ impl Console {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         self.cpu.step(&mut self.bus);
         self.bus.tick(CYCLES_PER_INSTRUCTION);
+        self.cycles += CYCLES_PER_INSTRUCTION;
+        self.rsp_cycle();
+    }
+
+    fn rsp_cycle(&mut self) {
         self.rsp_phase += RSP_STEPS;
         if self.rsp_phase >= CPU_STEPS {
             self.rsp_phase -= CPU_STEPS;
@@ -68,20 +75,56 @@ impl Console {
         }
     }
 
+    fn advance(&mut self, limit: u64) {
+        self.step();
+        self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
+        if !self.cpu.idle(&self.bus) {
+            return;
+        }
+        let budget = self
+            .bus
+            .cycles_to_next_event()
+            .min(self.cpu.idle_cycles())
+            .min(limit.saturating_sub(self.cycles))
+            & !1;
+        let interrupt = self.bus.interrupt_pending();
+        let mut cycles = 0;
+        while cycles < budget && self.bus.interrupt_pending() == interrupt {
+            if self.bus.rsp_halted() {
+                self.rsp_phase = ((u64::from(self.rsp_phase)
+                    + (budget - cycles) * u64::from(RSP_STEPS))
+                    % u64::from(CPU_STEPS)) as u8;
+                cycles = budget;
+            } else {
+                self.rsp_cycle();
+                self.rsp_cycle();
+                cycles += 2;
+            }
+        }
+        self.cpu.skip(cycles);
+        self.bus.tick(cycles);
+        self.cycles += cycles;
+    }
+
     pub fn frame(&self) -> Option<Frame> {
         self.bus.frame()
+    }
+
+    pub fn field_rate(&self) -> f64 {
+        self.bus.field_rate()
     }
 
     pub fn run_frame(&mut self) {
         let fields = self.bus.fields();
         while self.bus.fields() == fields {
-            self.step();
+            self.advance(u64::MAX);
         }
     }
 
-    pub fn run(&mut self, instructions: u64) {
-        for _ in 0..instructions {
-            self.step();
+    pub fn run(&mut self, cycles: u64) {
+        let limit = self.cycles + cycles;
+        while self.cycles < limit {
+            self.advance(limit);
         }
     }
 }
@@ -200,6 +243,7 @@ mod tests {
         console.run_frame();
 
         assert_eq!(console.bus().fields(), 1);
+        assert!(console.field_rate() > 7000.0);
         assert_eq!(console.bus().register(Interface::Vi, 4), 0);
         assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
     }
@@ -226,6 +270,24 @@ mod tests {
                 0xFF, 0, 0, 0xFF, 0, 0xFF, 0, 0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
             ]
         );
+    }
+
+    #[test]
+    fn keeps_the_rsp_running_while_the_cpu_idles() {
+        let mut console = console(&[LOOP, 0]);
+        console.bus.write_u32(0x0400_1000, 0x3401_0007);
+        console.bus.write_u32(0x0400_1004, 0x3402_0009);
+        console.bus.write_u32(0x0400_1008, 0x0000_000D);
+        console.bus.write_u32(0x0430_000C, 1 << 1);
+        console.bus.write_u32(0x0404_0010, 0x101);
+
+        console.run(10);
+
+        assert_eq!(console.rsp().gpr(1), 7);
+        assert_eq!(console.rsp().gpr(2), 9);
+        assert_eq!(console.bus().register(Interface::Mi, 2), 1);
+        assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
+        assert_eq!(console.cycles, 10);
     }
 
     #[test]

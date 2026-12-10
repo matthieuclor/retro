@@ -1,9 +1,6 @@
 use std::collections::VecDeque;
 
-use super::{
-    Bus, mi,
-    vi::{CPU_HZ, VI_HZ},
-};
+use super::{Bus, mi, vi::CPU_HZ};
 
 const DRAM_ADDR: usize = 0;
 const LENGTH: usize = 1;
@@ -79,11 +76,22 @@ impl Bus {
     }
 
     pub fn audio_rate(&self) -> u32 {
-        (VI_HZ / (u64::from(self.ai.dacrate) + 1)) as u32
+        (self.vi.clock() / (u64::from(self.ai.dacrate) + 1)) as u32
     }
 
     pub fn drain_audio(&mut self) -> Vec<[i16; 2]> {
         self.ai.frames.drain(..).collect()
+    }
+
+    pub(super) fn ai_cycles_to_next_frame(&self) -> u64 {
+        if !self.ai.enabled || self.ai.current.is_none() {
+            return u64::MAX;
+        }
+        let period = CPU_HZ * (u64::from(self.ai.dacrate) + 1);
+        period
+            .saturating_sub(self.ai.elapsed)
+            .div_ceil(self.vi.clock())
+            .max(1)
     }
 
     pub(super) fn ai_tick(&mut self, cycles: u64) {
@@ -91,7 +99,7 @@ impl Bus {
             self.ai.elapsed = 0;
             return;
         }
-        self.ai.elapsed += cycles * VI_HZ;
+        self.ai.elapsed += cycles * self.vi.clock();
         let period = CPU_HZ * (u64::from(self.ai.dacrate) + 1);
         while let Some(buffer) = self.ai.current
             && self.ai.elapsed >= period

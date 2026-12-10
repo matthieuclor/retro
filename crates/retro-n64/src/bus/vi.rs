@@ -13,7 +13,9 @@ const X_SCALE: usize = 12;
 const Y_SCALE: usize = 13;
 
 pub const CPU_HZ: u64 = 93_750_000;
-pub const VI_HZ: u64 = 48_681_818;
+pub const NTSC_CLOCK: u64 = 48_681_818;
+pub const PAL_CLOCK: u64 = 49_656_530;
+pub const MPAL_CLOCK: u64 = 48_628_322;
 const DEFAULT_H_TOTAL: u64 = 3093;
 const DEFAULT_V_TOTAL: u32 = 0x20D;
 const TYPE: u32 = 0b11;
@@ -23,14 +25,39 @@ const RGBA5551: u32 = 2;
 const RGBA8888: u32 = 3;
 const FRACTION: u32 = 10;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vi {
     registers: [u32; 16],
     elapsed: u64,
     fields: u64,
+    clock: u64,
+}
+
+impl Default for Vi {
+    fn default() -> Self {
+        Self {
+            registers: [0; 16],
+            elapsed: 0,
+            fields: 0,
+            clock: NTSC_CLOCK,
+        }
+    }
 }
 
 impl Vi {
+    pub fn clock(&self) -> u64 {
+        self.clock
+    }
+
+    pub fn set_clock(&mut self, clock: u64) {
+        self.clock = clock;
+    }
+
+    pub fn field_rate(&self) -> f64 {
+        let cycles = self.line_cycles() * (u64::from(self.v_total()) / 2 + 1);
+        CPU_HZ as f64 / cycles as f64
+    }
+
     pub fn read(&self, index: usize) -> u32 {
         self.registers[index]
     }
@@ -100,19 +127,27 @@ impl Vi {
         interrupt
     }
 
+    pub fn cycles_to_next_line(&self) -> u64 {
+        self.line_cycles() - self.elapsed
+    }
+
     fn line_cycles(&self) -> u64 {
         let h_total = match u64::from(self.registers[H_TOTAL] & 0xFFF) {
             0 => DEFAULT_H_TOTAL,
             value => value,
         };
-        (h_total + 1) * CPU_HZ / VI_HZ
+        (h_total + 1) * CPU_HZ / self.clock
+    }
+
+    fn v_total(&self) -> u32 {
+        match self.registers[V_TOTAL] & 0x3FF {
+            0 => DEFAULT_V_TOTAL,
+            value => value,
+        }
     }
 
     fn next_line(&mut self) -> bool {
-        let total = match self.registers[V_TOTAL] & 0x3FF {
-            0 => DEFAULT_V_TOTAL,
-            value => value,
-        };
+        let total = self.v_total();
         let current = self.registers[V_CURRENT];
         let mut field = current & 1;
         let mut half_line = (current & HALF_LINE) + 2;
@@ -153,7 +188,7 @@ fn color(word: u32, bytes: usize) -> [u8; 4] {
 mod tests {
     use super::*;
 
-    const LINE: u64 = (DEFAULT_H_TOTAL + 1) * CPU_HZ / VI_HZ;
+    const LINE: u64 = (DEFAULT_H_TOTAL + 1) * CPU_HZ / NTSC_CLOCK;
 
     #[test]
     fn advances_two_half_lines_per_ntsc_line() {
@@ -319,6 +354,28 @@ mod tests {
         let frame = scanned(&registers, &rdram).unwrap();
 
         assert_eq!(frame.pixels, [0xFF, 0, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn times_lines_and_fields_with_the_video_clock() {
+        let mut vi = Vi::default();
+        assert_eq!(vi.clock(), NTSC_CLOCK);
+        assert!(
+            (vi.field_rate() - 59.83).abs() < 0.01,
+            "{}",
+            vi.field_rate()
+        );
+
+        vi.set_clock(PAL_CLOCK);
+        vi.write(H_TOTAL, 0x0015_0C69);
+        vi.write(V_TOTAL, 0x271);
+
+        assert_eq!(vi.cycles_to_next_line(), 3178 * CPU_HZ / PAL_CLOCK);
+        assert!(
+            (vi.field_rate() - 49.93).abs() < 0.01,
+            "{}",
+            vi.field_rate()
+        );
     }
 
     #[test]

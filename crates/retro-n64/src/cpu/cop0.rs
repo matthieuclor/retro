@@ -136,6 +136,19 @@ impl Cop0 {
         }
     }
 
+    pub fn ticks_to_timer(&self) -> u64 {
+        let distance = self.registers[COMPARE].wrapping_sub(self.registers[COUNT]) & WORD;
+        2 * distance.saturating_sub(1)
+    }
+
+    pub fn skip(&mut self, ticks: u64) {
+        self.registers[COUNT] = (self.registers[COUNT] + ticks / 2) & WORD;
+        let wired = self.registers[WIRED] & RANDOM_MASK;
+        let span = RANDOM_TOP + 1 - wired;
+        let offset = (RANDOM_TOP - (self.registers[RANDOM] & RANDOM_MASK) + ticks) % span;
+        self.registers[RANDOM] = RANDOM_TOP - offset;
+    }
+
     pub fn interrupt_pending(&self) -> bool {
         let status = self.registers[STATUS];
         let enabled = status & STATUS_IE != 0 && status & (STATUS_EXL | STATUS_ERL) == 0;

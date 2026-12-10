@@ -63,6 +63,8 @@ pub struct Bus {
     sp: Sp,
     dp: Dp,
     rdp: Rdp,
+    pending_cycles: u64,
+    next_event: u64,
 }
 
 impl Bus {
@@ -83,6 +85,8 @@ impl Bus {
             sp: Sp::default(),
             dp: Dp::default(),
             rdp: Rdp::default(),
+            pending_cycles: 0,
+            next_event: 0,
         }
     }
 
@@ -139,11 +143,31 @@ impl Bus {
         self.vi.fields()
     }
 
+    pub fn field_rate(&self) -> f64 {
+        self.vi.field_rate()
+    }
+
     pub fn tick(&mut self, cycles: u64) {
+        self.pending_cycles += cycles;
+        if self.pending_cycles >= self.next_event {
+            self.sync();
+        }
+    }
+
+    pub fn cycles_to_next_event(&self) -> u64 {
+        self.next_event.saturating_sub(self.pending_cycles)
+    }
+
+    fn sync(&mut self) {
+        let cycles = std::mem::take(&mut self.pending_cycles);
         if self.vi.tick(cycles) {
             self.mi.raise(mi::VI);
         }
         self.ai_tick(cycles);
+        self.next_event = self
+            .vi
+            .cycles_to_next_line()
+            .min(self.ai_cycles_to_next_frame());
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
@@ -171,6 +195,10 @@ impl Bus {
     }
 
     fn write_register(&mut self, interface: Interface, index: usize, value: u32) {
+        let timed = matches!(interface, Interface::Vi | Interface::Ai);
+        if timed {
+            self.sync();
+        }
         match interface {
             Interface::Mi => self.mi.write(index, value),
             Interface::Vi => {
@@ -184,6 +212,9 @@ impl Bus {
             Interface::Ai => self.write_ai(index, value),
             Interface::Ri => self.registers.ri[index] = value,
             Interface::Si => self.write_si(index, value),
+        }
+        if timed {
+            self.sync();
         }
     }
 
