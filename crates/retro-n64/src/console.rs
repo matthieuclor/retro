@@ -1,4 +1,4 @@
-use crate::{Bus, Controller, Cpu, RamSize, Rom, Rsp, Unimplemented};
+use crate::{Bus, Controller, ControllerPak, Cpu, RamSize, Rom, Rsp, Save, Unimplemented};
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
 const RSP_STEPS: u8 = 2;
@@ -16,6 +16,7 @@ impl Console {
     pub fn new(rom: &Rom, ram: RamSize) -> Self {
         let mut bus = Bus::new(rom, ram);
         let entry = bus.boot(&rom.header);
+        bus.set_save(rom.header.save_type().map(Save::new));
         Self {
             cpu: Cpu::boot(entry),
             rsp: Rsp::default(),
@@ -38,6 +39,14 @@ impl Console {
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
         self.bus.set_controller(port, controller);
+    }
+
+    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
+        self.bus.insert_pak(port, pak);
+    }
+
+    pub fn set_save(&mut self, save: Option<Save>) {
+        self.bus.set_save(save);
     }
 
     pub fn step(&mut self) -> Result<(), Unimplemented> {
@@ -64,7 +73,7 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Interface, Rom, bus::tests::test_rom};
+    use crate::{Interface, Rom, SaveType, bus::tests::test_rom};
 
     const LOOP: u32 = 0x1000_FFFF;
     const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
@@ -129,6 +138,27 @@ mod tests {
         console.bus.write_u32(0x0480_0004, 0x1FC0_07C0);
 
         assert_eq!(console.bus().read_u32(0x1FC0_07C4), 0x2000_0000);
+    }
+
+    #[test]
+    fn exposes_paks_and_saves_to_the_frontend() {
+        let mut bytes = test_rom().data().to_vec();
+        bytes[0x3C..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x20]);
+        let mut console = Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base);
+        assert_eq!(console.bus().save(), Some(&Save::new(SaveType::Eeprom16K)));
+
+        let mut save = Save::new(SaveType::Eeprom4K);
+        save.load(&[0x42; 8]);
+        console.set_save(Some(save.clone()));
+        console.insert_pak(1, Some(ControllerPak::with_data(&[0x24; 4])));
+
+        assert_eq!(console.bus().save(), Some(&save));
+        assert_eq!(
+            console.bus().pak(1).unwrap().data()[..5],
+            [0x24, 0x24, 0x24, 0x24, 0]
+        );
+        assert_eq!(console.bus().pak(0), None);
+        assert_eq!(console.bus().pak(9), None);
     }
 
     #[test]

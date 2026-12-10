@@ -1,3 +1,4 @@
+use crate::SaveType;
 use std::fmt;
 
 const HEADER_SIZE: usize = 0x40;
@@ -8,6 +9,7 @@ const BYTE_SWAPPED: [u8; 4] = [0x37, 0x80, 0x40, 0x12];
 const LITTLE_ENDIAN: [u8; 4] = [0x40, 0x12, 0x37, 0x80];
 const HALFWIDTH_KATAKANA: u32 = 0xFF61;
 const REPLACEMENT: char = '\u{FFFD}';
+const HOMEBREW: [u8; 2] = *b"ED";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
@@ -71,6 +73,17 @@ impl Header {
             unique_code: [data[0x3C], data[0x3D]],
             destination: data[0x3E],
             version: data[0x3F],
+        }
+    }
+
+    pub fn save_type(&self) -> Option<SaveType> {
+        if self.unique_code != HOMEBREW {
+            return None;
+        }
+        match self.version >> 4 {
+            1 => Some(SaveType::Eeprom4K),
+            2 => Some(SaveType::Eeprom16K),
+            _ => None,
         }
     }
 
@@ -216,8 +229,27 @@ mod tests {
             }
         );
         assert_eq!(rom.header.game_code(), "NSME");
+        assert_eq!(rom.header.save_type(), None);
         assert_eq!(rom.boot_code().len(), 0xFC0);
         assert_eq!(rom.boot_code()[0], 0xAB);
+    }
+
+    #[test]
+    fn reads_the_save_type_of_the_homebrew_header() {
+        let mut bytes = big_endian_rom(b"HOMEBREW", b'E');
+        bytes[0x3C..0x3E].copy_from_slice(b"ED");
+
+        for (version, save) in [
+            (0x10, Some(SaveType::Eeprom4K)),
+            (0x21, Some(SaveType::Eeprom16K)),
+            (0x00, None),
+            (0x30, None),
+        ] {
+            bytes[0x3F] = version;
+            let rom = Rom::parse(&bytes).unwrap();
+
+            assert_eq!(rom.header.save_type(), save, "{version:#04X}");
+        }
     }
 
     #[test]

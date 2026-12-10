@@ -4,6 +4,7 @@ mod map;
 mod mi;
 mod pi;
 mod pif;
+mod port;
 mod si;
 mod sp;
 mod vi;
@@ -19,7 +20,7 @@ use si::Si;
 use sp::Sp;
 use vi::Vi;
 
-use crate::{Controller, Rdp, Rom};
+use crate::{Controller, ControllerPak, Rdp, Rom, Save};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
 
@@ -133,6 +134,22 @@ impl Bus {
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
         self.pif.set_controller(port, controller);
+    }
+
+    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
+        self.pif.insert_pak(port, pak);
+    }
+
+    pub fn pak(&self, port: usize) -> Option<&ControllerPak> {
+        self.pif.pak(port)
+    }
+
+    pub fn set_save(&mut self, save: Option<Save>) {
+        self.pif.set_save(save);
+    }
+
+    pub fn save(&self) -> Option<&Save> {
+        self.pif.save()
     }
 
     pub fn interrupt_pending(&self) -> bool {

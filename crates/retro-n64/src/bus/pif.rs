@@ -1,4 +1,5 @@
-use crate::Controller;
+use super::port::Port;
+use crate::{Controller, ControllerPak, Save};
 
 pub const RAM_SIZE: usize = 0x40;
 
@@ -22,7 +23,8 @@ pub struct Pif {
     pub ram: [u8; RAM_SIZE],
     configured: bool,
     booted: bool,
-    controllers: [Option<Controller>; PORTS],
+    ports: [Port; PORTS],
+    save: Option<Save>,
 }
 
 impl Default for Pif {
@@ -31,16 +33,40 @@ impl Default for Pif {
             ram: [0; RAM_SIZE],
             configured: false,
             booted: false,
-            controllers: [Some(Controller::default()), None, None, None],
+            ports: [
+                Port::plugged(),
+                Port::default(),
+                Port::default(),
+                Port::default(),
+            ],
+            save: None,
         }
     }
 }
 
 impl Pif {
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
-        if let Some(slot) = self.controllers.get_mut(port) {
-            *slot = controller;
+        if let Some(slot) = self.ports.get_mut(port) {
+            slot.controller = controller;
         }
+    }
+
+    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
+        if let Some(slot) = self.ports.get_mut(port) {
+            slot.insert(pak);
+        }
+    }
+
+    pub fn pak(&self, port: usize) -> Option<&ControllerPak> {
+        self.ports.get(port)?.pak.as_ref()
+    }
+
+    pub fn save(&self) -> Option<&Save> {
+        self.save.as_ref()
+    }
+
+    pub fn set_save(&mut self, save: Option<Save>) {
+        self.save = save;
     }
 
     pub fn written(&mut self, offset: usize, length: usize) {
@@ -90,9 +116,11 @@ impl Pif {
         }
     }
 
-    fn device(&self, channel: usize, request: &[u8]) -> Option<Option<Vec<u8>>> {
-        let controller = self.controllers.get(channel).copied().flatten()?;
-        Some(controller.respond(request))
+    fn device(&mut self, channel: usize, request: &[u8]) -> Option<Option<Vec<u8>>> {
+        match self.ports.get_mut(channel) {
+            Some(port) => port.respond(request),
+            None => Some(self.save.as_mut()?.respond(request)),
+        }
     }
 }
 
@@ -111,6 +139,7 @@ fn reply(area: &mut [u8], response: Option<Option<Vec<u8>>>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SaveType;
 
     fn configured(frame: &[u8]) -> Pif {
         let mut pif = Pif::default();
@@ -238,10 +267,36 @@ mod tests {
     }
 
     #[test]
+    fn talks_to_the_cartridge_eeprom_on_the_fifth_channel() {
+        let mut pif = configured(&[
+            0, 0, 0, 0, 0x02, 0x08, 0x04, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0xFE,
+        ]);
+        let mut save = Save::new(SaveType::Eeprom4K);
+        save.load(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        pif.set_save(Some(save.clone()));
+
+        pif.execute();
+
+        assert_eq!(&pif.ram[8..16], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(pif.save(), Some(&save));
+    }
+
+    #[test]
+    fn keeps_a_controller_pak_per_port() {
+        let mut pif = Pif::default();
+
+        pif.insert_pak(2, Some(ControllerPak::default()));
+
+        assert_eq!(pif.pak(2), Some(&ControllerPak::default()));
+        assert_eq!(pif.pak(0), None);
+    }
+
+    #[test]
     fn ignores_ports_beyond_the_fourth() {
         let mut pif = Pif::default();
 
         pif.set_controller(7, None);
+        pif.insert_pak(7, Some(ControllerPak::default()));
 
         assert_eq!(pif, Pif::default());
     }
