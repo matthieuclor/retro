@@ -16,7 +16,7 @@ cargo web                                      # build retro-web to target/wasm3
 bin/web                                        # cargo web, then wasm-opt -O3 into crates/retro-web/www/retro_web.wasm
 cargo run --release -p retro-n64 --example bench -- <rom> [fields] [window]   # native ms/field and frame hash per window
 node crates/retro-web/bench.mjs <rom> [fields] [window]                       # same measure on the wasm build (after bin/web)
-foreman start -f Procfile.dev                  # runs bin/web on change (watchexec) and serves http://localhost:8000/
+foreman start -f Procfile.dev                  # runs bin/web on change (watchexec) and bin/serve on http://localhost:8000/ (COOP/COEP headers)
 cargo fmt --all
 cargo audit
 ```

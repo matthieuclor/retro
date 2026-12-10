@@ -1,6 +1,6 @@
 use retro_n64::{Console, Frame, RamSize, Rom};
 
-use crate::input::controller;
+use crate::{input::controller, resampler::Resampler};
 
 const PORTS: usize = 4;
 const SAMPLE_SCALE: f32 = 32768.0;
@@ -18,6 +18,8 @@ pub struct Emulator {
     console: Option<Console>,
     frame: Option<Frame>,
     audio: Vec<f32>,
+    resampler: Resampler,
+    output_rate: u32,
 }
 
 impl Emulator {
@@ -30,11 +32,16 @@ impl Emulator {
     pub fn load(&mut self) -> bool {
         self.frame = None;
         self.audio.clear();
+        self.resampler = Resampler::default();
         self.console = Rom::parse(&self.rom)
             .ok()
             .map(|rom| Console::new(&rom, RamSize::Expanded));
         self.rom = Vec::new();
         self.console.is_some()
+    }
+
+    pub fn set_output_rate(&mut self, rate: u32) {
+        self.output_rate = rate;
     }
 
     pub fn set_input(&mut self, port: usize, pressed: u32, axes: [f32; 4]) {
@@ -51,12 +58,18 @@ impl Emulator {
         };
         console.run_frame();
         self.frame = console.frame();
-        let played = console.drain_audio();
+        let played: Vec<[f32; 2]> = console
+            .drain_audio()
+            .into_iter()
+            .map(|frame| frame.map(sample))
+            .collect();
         self.audio.clear();
-        self.audio
-            .extend(played.iter().map(|[left, _]| sample(*left)));
-        self.audio
-            .extend(played.iter().map(|[_, right]| sample(*right)));
+        self.resampler.resample(
+            &played,
+            console.audio_rate(),
+            self.output_rate,
+            &mut self.audio,
+        );
         Status::Running
     }
 
@@ -70,10 +83,6 @@ impl Emulator {
 
     pub fn field_rate(&self) -> f64 {
         self.console.as_ref().map_or(0.0, Console::field_rate)
-    }
-
-    pub fn audio_rate(&self) -> u32 {
-        self.console.as_ref().map_or(0, Console::audio_rate)
     }
 }
 
@@ -112,7 +121,6 @@ mod tests {
         emulator.set_input(0, 1, [0.0; 4]);
 
         assert_eq!(emulator.run_frame(), Status::Empty);
-        assert_eq!(emulator.audio_rate(), 0);
         assert_eq!(emulator.field_rate(), 0.0);
 
         emulator.rom_buffer(8).fill(0x42);
@@ -148,6 +156,7 @@ mod tests {
             0,
         ];
         let mut emulator = loaded(&program);
+        emulator.set_output_rate(48_681_818 / 9);
         emulator.set_input(0, 1, [0.0; 4]);
         emulator.set_input(7, 1, [0.0; 4]);
 
@@ -155,7 +164,6 @@ mod tests {
 
         let frame = emulator.frame().unwrap();
         assert_eq!((frame.width, frame.height), (1, 1));
-        assert_eq!(emulator.audio_rate(), 48_681_818 / 9);
         assert_eq!(emulator.audio(), [0.0; 4]);
         assert!(emulator.field_rate() > 0.0);
     }

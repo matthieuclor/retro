@@ -1,2 +1,2 @@
 wasm: watchexec -e rs,toml bin/web
-web: python3 -m http.server 8000 --bind 127.0.0.1 --directory crates/retro-web/www
+web: bin/serve crates/retro-web/www 8000

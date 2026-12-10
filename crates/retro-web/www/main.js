@@ -1,7 +1,7 @@
-const WASM = new URL("retro_web.wasm", import.meta.url);
-const MAX_DUE = 2;
-const AUDIO_LEAD = 0.05;
-const AUDIO_LATENCY = 0.3;
+import { createRing } from "./ring.js";
+
+const RING_FRAMES = 8192;
+const INPUT_BYTES = Int32Array.BYTES_PER_ELEMENT + 4 * Float32Array.BYTES_PER_ELEMENT;
 
 const BUTTONS = {
   KeyX: 0, KeyC: 2, KeyQ: 4, KeyE: 5, KeyZ: 6, Enter: 9,
@@ -12,111 +12,108 @@ const AXES = {
   KeyJ: [2, -1], KeyL: [2, 1], KeyI: [3, -1], KeyK: [3, 1],
 };
 
-const canvas = document.getElementById("screen");
-const context = canvas.getContext("2d");
 const status = document.getElementById("status");
+const metrics = document.getElementById("metrics");
 const held = new Set();
 
-const { instance } = await WebAssembly.instantiateStreaming(fetch(WASM), {});
-const wasm = instance.exports;
-const handle = wasm.retro_new();
-
-let audio = null;
-let nextSound = 0;
-let due = 0;
-let last = 0;
-let running = false;
-
-addEventListener("keydown", (event) => {
-  if (event.code in BUTTONS || event.code in AXES) {
-    held.add(event.code);
-    event.preventDefault();
-  }
-});
-addEventListener("keyup", (event) => held.delete(event.code));
-addEventListener("blur", () => held.clear());
-
-document.getElementById("rom").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const pointer = wasm.retro_rom(handle, bytes.length);
-  new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
-  if (!wasm.retro_load(handle)) {
-    status.textContent = `${file.name} is not an N64 ROM`;
-    return;
-  }
-  audio ??= new AudioContext();
-  await audio.resume();
-  nextSound = 0;
-  status.textContent = file.name;
-  if (!running) {
-    running = true;
-    last = performance.now();
-    requestAnimationFrame(tick);
-  }
-});
-
-function tick(now) {
-  const rate = wasm.retro_field_rate(handle);
-  due = Math.min(due + ((now - last) / 1000) * rate, MAX_DUE);
-  last = now;
-  sendInput();
-  while (due >= 1) {
-    due -= 1;
-    wasm.retro_run_frame(handle);
-    playSound();
-  }
-  draw();
-  requestAnimationFrame(tick);
+if (crossOriginIsolated) {
+  start();
+} else {
+  status.textContent = "Serve this page with bin/serve: shared memory needs cross-origin isolation";
 }
 
-function sendInput() {
-  let pressed = 0;
-  const axes = [0, 0, 0, 0];
+function start() {
+  const input = new SharedArrayBuffer(INPUT_BYTES);
+  const pressed = new Int32Array(input, 0, 1);
+  const axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
+  const ring = createRing(RING_FRAMES);
+  const canvas = document.getElementById("screen").transferControlToOffscreen();
+  const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
+  worker.onmessage = ({ data }) => {
+    if (data.type === "status") status.textContent = data.text;
+    if (data.type === "stats") showStats(data);
+  };
+  worker.postMessage({ type: "init", canvas, input, audio: ring }, [canvas]);
+
+  addEventListener("keydown", (event) => {
+    if (event.code in BUTTONS || event.code in AXES) {
+      held.add(event.code);
+      event.preventDefault();
+    }
+  });
+  addEventListener("keyup", (event) => held.delete(event.code));
+  addEventListener("blur", () => held.clear());
+
+  let audio = null;
+  document.getElementById("rom").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    audio ??= await startAudio(ring);
+    await audio.resume();
+    const rom = await file.arrayBuffer();
+    worker.postMessage({ type: "load", name: file.name, rom, rate: audio.sampleRate }, [rom]);
+  });
+
+  const poll = () => {
+    writeInput(pressed, axes);
+    requestAnimationFrame(poll);
+  };
+  poll();
+}
+
+function showStats(stats) {
+  const rows = [
+    ["Speed", `${(stats.speed * 100).toFixed(0)} %`, stats.speed < 0.98],
+    ["Fields/s", stats.fieldsPerSecond.toFixed(1), false],
+    ["Field time", `${stats.average.toFixed(1)} ms`, stats.average > stats.budget],
+    ["Worst field", `${stats.worst.toFixed(1)} ms`, stats.worst > stats.budget],
+    ["Budget", `${stats.budget.toFixed(1)} ms`, false],
+    ["Frames/s", stats.framesPerSecond.toFixed(1), false],
+    ["Audio buffer", `${stats.audio.toFixed(0)} ms`, stats.clock === "audio" && stats.audio < 20],
+    ["Audio gaps/s", stats.gapsPerSecond.toFixed(0), stats.clock === "audio" && stats.gapsPerSecond > 0],
+    ["Pacing", stats.clock, false],
+    ["Resolution", `${stats.width}x${stats.height}`, false],
+  ];
+  metrics.replaceChildren(
+    ...rows.flatMap(([label, value, warning]) => {
+      const term = document.createElement("dt");
+      term.textContent = label;
+      const detail = document.createElement("dd");
+      detail.textContent = value;
+      detail.classList.toggle("warning", warning);
+      return [term, detail];
+    }),
+  );
+}
+
+async function startAudio(ring) {
+  const audio = new AudioContext();
+  await audio.audioWorklet.addModule(new URL("audio.js", import.meta.url));
+  const node = new AudioWorkletNode(audio, "retro-audio", {
+    numberOfInputs: 0,
+    outputChannelCount: [2],
+    processorOptions: ring,
+  });
+  node.connect(audio.destination);
+  return audio;
+}
+
+function writeInput(pressed, axes) {
+  let buttons = 0;
+  const values = [0, 0, 0, 0];
   for (const code of held) {
-    if (code in BUTTONS) pressed |= 1 << BUTTONS[code];
-    if (code in AXES) axes[AXES[code][0]] += AXES[code][1];
+    if (code in BUTTONS) buttons |= 1 << BUTTONS[code];
+    if (code in AXES) values[AXES[code][0]] += AXES[code][1];
   }
   const pad = navigator.getGamepads().find((gamepad) => gamepad?.mapping === "standard");
   if (pad) {
     pad.buttons.forEach((button, index) => {
-      if (button.pressed) pressed |= 1 << index;
+      if (button.pressed) buttons |= 1 << index;
     });
     pad.axes.slice(0, 4).forEach((value, index) => {
-      axes[index] += value;
+      values[index] += value;
     });
   }
-  wasm.retro_input(handle, 0, pressed, ...axes);
-}
-
-function draw() {
-  const width = wasm.retro_width(handle);
-  const height = wasm.retro_height(handle);
-  if (!width || !height) return;
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  const pointer = wasm.retro_frame(handle);
-  const pixels = new Uint8ClampedArray(wasm.memory.buffer, pointer, width * height * 4);
-  context.putImageData(new ImageData(pixels, width, height), 0, 0);
-}
-
-function playSound() {
-  const frames = wasm.retro_audio_frames(handle);
-  const rate = wasm.retro_audio_rate(handle);
-  if (!frames || rate < 8000 || rate > 96000) return;
-  const start = Math.max(nextSound, audio.currentTime + AUDIO_LEAD);
-  if (start > audio.currentTime + AUDIO_LATENCY) return;
-  const pointer = wasm.retro_audio(handle);
-  const samples = new Float32Array(wasm.memory.buffer, pointer, frames * 2);
-  const buffer = audio.createBuffer(2, frames, rate);
-  buffer.copyToChannel(samples.subarray(0, frames), 0);
-  buffer.copyToChannel(samples.subarray(frames), 1);
-  const source = audio.createBufferSource();
-  source.buffer = buffer;
-  source.connect(audio.destination);
-  source.start(start);
-  nextSound = start + buffer.duration;
+  Atomics.store(pressed, 0, buttons);
+  axes.set(values);
 }
