@@ -74,6 +74,9 @@ impl Bus {
             if self.rdp.push(word, &mut self.rdram) {
                 self.mi.raise(mi::DP);
             }
+            for span in self.rdp.take_written() {
+                self.touch(span.start, span.end - span.start);
+            }
         }
     }
 }

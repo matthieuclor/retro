@@ -1,4 +1,4 @@
-use retro_n64::{Console, Frame, RamSize, Rom};
+use retro_n64::{Console, Frame, RamSize, Recompiler, Rom};
 
 use crate::{input::controller, resampler::Resampler};
 
@@ -12,10 +12,11 @@ pub enum Status {
     Empty = 1,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Emulator {
     rom: Vec<u8>,
     console: Option<Console>,
+    recompiler: Option<Recompiler>,
     frame: Option<Frame>,
     audio: Vec<f32>,
     resampler: Resampler,
@@ -36,6 +37,7 @@ impl Emulator {
         self.console = Rom::parse(&self.rom)
             .ok()
             .map(|rom| Console::new(&rom, RamSize::Expanded));
+        self.recompiler = recompiler();
         self.rom = Vec::new();
         self.console.is_some()
     }
@@ -56,7 +58,7 @@ impl Emulator {
         let Some(console) = self.console.as_mut() else {
             return Status::Empty;
         };
-        console.run_frame();
+        console.run_frame_with(self.recompiler.as_mut());
         self.frame = console.frame();
         let played: Vec<[f32; 2]> = console
             .drain_audio()
@@ -84,6 +86,16 @@ impl Emulator {
     pub fn field_rate(&self) -> f64 {
         self.console.as_ref().map_or(0.0, Console::field_rate)
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn recompiler() -> Option<Recompiler> {
+    Some(Recompiler::new(Box::new(crate::jit::Browser)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn recompiler() -> Option<Recompiler> {
+    None
 }
 
 fn sample(value: i16) -> f32 {

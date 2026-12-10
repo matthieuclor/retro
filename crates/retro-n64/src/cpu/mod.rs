@@ -5,6 +5,8 @@ mod fpu;
 mod instruction;
 mod tlb;
 
+use std::{mem::offset_of, ops::Range};
+
 pub use exception::Exception;
 pub use instruction::Instruction;
 
@@ -36,7 +38,22 @@ impl From<Exception> for Fault {
     }
 }
 
+pub(crate) const GPR_OFFSET: u32 = 0;
+pub(crate) const HI_OFFSET: u32 = 256;
+pub(crate) const LO_OFFSET: u32 = 264;
+pub(crate) const PC_OFFSET: u32 = 272;
+pub(crate) const NEXT_PC_OFFSET: u32 = 280;
+pub(crate) const DELAY_SLOT_OFFSET: u32 = 288;
+pub(crate) const STATUS_OFFSET: u32 =
+    (offset_of!(Cpu, cop0) + cop0::REGISTERS_OFFSET + 8 * STATUS) as u32;
+pub(crate) const FPR_OFFSET: u32 = (offset_of!(Cpu, fpu) + fpu::VALUES_OFFSET) as u32;
+pub(crate) const FCSR_OFFSET: u32 = (offset_of!(Cpu, fpu) + fpu::CONTROL_OFFSET) as u32;
+pub(crate) const FLOAT_STATUS: u64 = cop0::STATUS_COP1 | cop0::STATUS_FULL_FLOAT;
+pub(crate) const FULL_FLOAT: u64 = cop0::STATUS_FULL_FLOAT;
+pub(crate) const FLOAT_USABLE: u64 = cop0::STATUS_COP1;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[repr(C)]
 pub struct Cpu {
     gpr: [u64; 32],
     hi: u64,
@@ -130,6 +147,34 @@ impl Cpu {
 
     pub fn skip(&mut self, cycles: u64) {
         self.cop0.skip(cycles);
+    }
+
+    pub(crate) fn compilable(&self) -> bool {
+        !self.delay_slot && !self.cop0.interrupt_pending()
+    }
+
+    pub(crate) fn reaches(&self, bus: &Bus, range: &Range<u32>) -> bool {
+        let Ok(fetch) = self.physical(self.pc, 4, false) else {
+            return false;
+        };
+        if range.contains(&fetch) {
+            return true;
+        }
+        let i = Instruction(bus.read_u32(fetch));
+        let memory = matches!(i.opcode(), 0x1A | 0x1B | 0x20..=0x2E | 0x30..=0x3F);
+        let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
+        memory
+            && self
+                .physical(address, 1, false)
+                .is_ok_and(|address| range.contains(&address))
+    }
+
+    pub(crate) fn cycles_to_timer(&self) -> u64 {
+        self.cop0.ticks_until_timer()
+    }
+
+    pub(crate) fn advance(&mut self, cycles: u64) {
+        self.cop0.advance(cycles);
     }
 
     fn fetch(&self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {

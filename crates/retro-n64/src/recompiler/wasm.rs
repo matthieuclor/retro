@@ -1,0 +1,357 @@
+const MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+const TYPE_SECTION: u8 = 1;
+const IMPORT_SECTION: u8 = 2;
+const FUNCTION_SECTION: u8 = 3;
+const EXPORT_SECTION: u8 = 7;
+const CODE_SECTION: u8 = 10;
+const FUNCTION_TYPE: u8 = 0x60;
+const FUNCTION_IMPORT: u8 = 0x00;
+const TABLE_IMPORT: u8 = 0x01;
+const MEMORY_IMPORT: u8 = 0x02;
+const FUNCTION_REFERENCE: u8 = 0x70;
+const FUNCTION_EXPORT: u8 = 0x00;
+const EMPTY_BLOCK: u8 = 0x40;
+const PARAMETERS: u32 = 7;
+const BLOCK_TYPE: u8 = 0;
+const HELPER_TYPE: u8 = 1;
+const HELPER_PARAMETERS: u32 = 2;
+const HELPER: u32 = 0;
+const BLOCK: u8 = 1;
+
+pub const EXPORT: &str = "run";
+pub const FLOAT: &str = "float";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Value {
+    I32 = 0x7F,
+    I64 = 0x7E,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Block,
+    Loop,
+    If,
+    Else,
+    End,
+    Br(u32),
+    BrIf(u32),
+    BrTable(u32),
+    Return,
+    CallHelper,
+    ReturnCallIndirect,
+    Select,
+    LocalGet(u32),
+    LocalSet(u32),
+    LocalTee(u32),
+    I32Load(u32),
+    I64Load(u32),
+    I32Load8S(u32),
+    I32Load8U(u32),
+    I32Load16U(u32),
+    I32Store(u32),
+    I64Store(u32),
+    I32Store8(u32),
+    I32Store16(u32),
+    I32Const(i32),
+    I64Const(i64),
+    I32Eqz,
+    I32Eq,
+    I32Ne,
+    I32LtS,
+    I32LtU,
+    I64Eqz,
+    I64Eq,
+    I64Ne,
+    I64LtS,
+    I64LtU,
+    I64GeS,
+    I64GeU,
+    I64LeS,
+    I64GtS,
+    I32Add,
+    I32Sub,
+    I32And,
+    I32Or,
+    I32Shl,
+    I32ShrU,
+    I32Rotl,
+    I32Rotr,
+    I32DivS,
+    I32DivU,
+    I32RemS,
+    I32RemU,
+    I64Add,
+    I64Sub,
+    I64Mul,
+    I64DivS,
+    I64DivU,
+    I64RemS,
+    I64RemU,
+    I64And,
+    I64Or,
+    I64Xor,
+    I64Shl,
+    I64ShrS,
+    I64ShrU,
+    I32WrapI64,
+    I64ExtendI32S,
+    I64ExtendI32U,
+    I32Extend16S,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Function {
+    locals: Vec<Value>,
+    body: Vec<u8>,
+    depth: u32,
+}
+
+impl Function {
+    pub fn local(&mut self, value: Value) -> u32 {
+        self.locals.push(value);
+        PARAMETERS + self.locals.len() as u32 - 1
+    }
+
+    pub fn emit(&mut self, op: Op) -> &mut Self {
+        match op {
+            Op::Block | Op::Loop | Op::If => self.depth += 1,
+            Op::End => self.depth -= 1,
+            _ => {}
+        }
+        encode(&mut self.body, op);
+        self
+    }
+
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    pub fn module(&self) -> Vec<u8> {
+        let mut module = MAGIC.to_vec();
+        let mut types = vec![2];
+        for parameters in [PARAMETERS, HELPER_PARAMETERS] {
+            types.push(FUNCTION_TYPE);
+            unsigned(&mut types, parameters);
+            types.extend((0..parameters).map(|_| Value::I32 as u8));
+            types.extend([1, Value::I32 as u8]);
+        }
+        section(&mut module, TYPE_SECTION, types);
+        let mut imports = vec![3];
+        name(&mut imports, "env");
+        name(&mut imports, "memory");
+        imports.extend([MEMORY_IMPORT, 0, 0]);
+        name(&mut imports, "env");
+        name(&mut imports, "table");
+        imports.extend([TABLE_IMPORT, FUNCTION_REFERENCE, 0, 0]);
+        name(&mut imports, "env");
+        name(&mut imports, FLOAT);
+        imports.extend([FUNCTION_IMPORT, HELPER_TYPE]);
+        section(&mut module, IMPORT_SECTION, imports);
+        section(&mut module, FUNCTION_SECTION, vec![1, BLOCK_TYPE]);
+        let mut exports = vec![1];
+        name(&mut exports, EXPORT);
+        exports.extend([FUNCTION_EXPORT, BLOCK]);
+        section(&mut module, EXPORT_SECTION, exports);
+        let mut code = vec![1];
+        let body = self.encoded_body();
+        unsigned(&mut code, body.len() as u32);
+        code.extend(body);
+        section(&mut module, CODE_SECTION, code);
+        module
+    }
+
+    fn encoded_body(&self) -> Vec<u8> {
+        let mut groups: Vec<(u32, Value)> = Vec::new();
+        for &value in &self.locals {
+            match groups.last_mut() {
+                Some((count, last)) if *last == value => *count += 1,
+                _ => groups.push((1, value)),
+            }
+        }
+        let mut body = Vec::new();
+        unsigned(&mut body, groups.len() as u32);
+        for (count, value) in groups {
+            unsigned(&mut body, count);
+            body.push(value as u8);
+        }
+        body.extend(&self.body);
+        encode(&mut body, Op::End);
+        body
+    }
+}
+
+fn encode(out: &mut Vec<u8>, op: Op) {
+    match op {
+        Op::Block => out.extend([0x02, EMPTY_BLOCK]),
+        Op::Loop => out.extend([0x03, EMPTY_BLOCK]),
+        Op::If => out.extend([0x04, EMPTY_BLOCK]),
+        Op::Else => out.push(0x05),
+        Op::End => out.push(0x0B),
+        Op::Br(depth) => immediate(out, 0x0C, depth),
+        Op::BrIf(depth) => immediate(out, 0x0D, depth),
+        Op::BrTable(count) => {
+            immediate(out, 0x0E, count);
+            for depth in 0..count {
+                unsigned(out, depth);
+            }
+            unsigned(out, 0);
+        }
+        Op::Return => out.push(0x0F),
+        Op::CallHelper => immediate(out, 0x10, HELPER),
+        Op::ReturnCallIndirect => out.extend([0x13, BLOCK_TYPE, 0]),
+        Op::Select => out.push(0x1B),
+        Op::LocalGet(index) => immediate(out, 0x20, index),
+        Op::LocalSet(index) => immediate(out, 0x21, index),
+        Op::LocalTee(index) => immediate(out, 0x22, index),
+        Op::I32Load(offset) => memory(out, 0x28, 2, offset),
+        Op::I64Load(offset) => memory(out, 0x29, 3, offset),
+        Op::I32Load8S(offset) => memory(out, 0x2C, 0, offset),
+        Op::I32Load8U(offset) => memory(out, 0x2D, 0, offset),
+        Op::I32Load16U(offset) => memory(out, 0x2F, 1, offset),
+        Op::I32Store(offset) => memory(out, 0x36, 2, offset),
+        Op::I64Store(offset) => memory(out, 0x37, 3, offset),
+        Op::I32Store8(offset) => memory(out, 0x3A, 0, offset),
+        Op::I32Store16(offset) => memory(out, 0x3B, 1, offset),
+        Op::I32Const(value) => {
+            out.push(0x41);
+            signed(out, i64::from(value));
+        }
+        Op::I64Const(value) => {
+            out.push(0x42);
+            signed(out, value);
+        }
+        Op::I32Eqz => out.push(0x45),
+        Op::I32Eq => out.push(0x46),
+        Op::I32Ne => out.push(0x47),
+        Op::I32LtS => out.push(0x48),
+        Op::I32LtU => out.push(0x49),
+        Op::I64Eqz => out.push(0x50),
+        Op::I64Eq => out.push(0x51),
+        Op::I64Ne => out.push(0x52),
+        Op::I64LtS => out.push(0x53),
+        Op::I64LtU => out.push(0x54),
+        Op::I64GtS => out.push(0x55),
+        Op::I64LeS => out.push(0x57),
+        Op::I64GeS => out.push(0x59),
+        Op::I64GeU => out.push(0x5A),
+        Op::I32Add => out.push(0x6A),
+        Op::I32Sub => out.push(0x6B),
+        Op::I32DivS => out.push(0x6D),
+        Op::I32DivU => out.push(0x6E),
+        Op::I32RemS => out.push(0x6F),
+        Op::I32RemU => out.push(0x70),
+        Op::I32And => out.push(0x71),
+        Op::I32Or => out.push(0x72),
+        Op::I32Shl => out.push(0x74),
+        Op::I32ShrU => out.push(0x76),
+        Op::I32Rotl => out.push(0x77),
+        Op::I32Rotr => out.push(0x78),
+        Op::I64Add => out.push(0x7C),
+        Op::I64Sub => out.push(0x7D),
+        Op::I64Mul => out.push(0x7E),
+        Op::I64DivS => out.push(0x7F),
+        Op::I64DivU => out.push(0x80),
+        Op::I64RemS => out.push(0x81),
+        Op::I64RemU => out.push(0x82),
+        Op::I64And => out.push(0x83),
+        Op::I64Or => out.push(0x84),
+        Op::I64Xor => out.push(0x85),
+        Op::I64Shl => out.push(0x86),
+        Op::I64ShrS => out.push(0x87),
+        Op::I64ShrU => out.push(0x88),
+        Op::I32WrapI64 => out.push(0xA7),
+        Op::I64ExtendI32S => out.push(0xAC),
+        Op::I64ExtendI32U => out.push(0xAD),
+        Op::I32Extend16S => out.push(0xC1),
+    }
+}
+
+fn immediate(out: &mut Vec<u8>, opcode: u8, value: u32) {
+    out.push(opcode);
+    unsigned(out, value);
+}
+
+fn memory(out: &mut Vec<u8>, opcode: u8, align: u32, offset: u32) {
+    out.push(opcode);
+    unsigned(out, align);
+    unsigned(out, offset);
+}
+
+fn section(module: &mut Vec<u8>, id: u8, content: Vec<u8>) {
+    module.push(id);
+    unsigned(module, content.len() as u32);
+    module.extend(content);
+}
+
+fn name(out: &mut Vec<u8>, text: &str) {
+    unsigned(out, text.len() as u32);
+    out.extend(text.bytes());
+}
+
+fn unsigned(out: &mut Vec<u8>, mut value: u32) {
+    loop {
+        let byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn signed(out: &mut Vec<u8>, mut value: i64) {
+    loop {
+        let byte = (value & 0x7F) as u8;
+        value >>= 7;
+        let done = (value == 0 && byte & 0x40 == 0) || (value == -1 && byte & 0x40 != 0);
+        if done {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_leb128_integers() {
+        let mut out = Vec::new();
+        unsigned(&mut out, 624_485);
+        signed(&mut out, -123_456);
+        signed(&mut out, 63);
+        signed(&mut out, 64);
+
+        assert_eq!(out, [0xE5, 0x8E, 0x26, 0xC0, 0xBB, 0x78, 0x3F, 0xC0, 0x00]);
+    }
+
+    #[test]
+    fn groups_consecutive_locals_of_the_same_type() {
+        let mut function = Function::default();
+
+        assert_eq!(function.local(Value::I32), 7);
+        assert_eq!(function.local(Value::I32), 8);
+        assert_eq!(function.local(Value::I64), 9);
+        function.emit(Op::I32Const(1));
+
+        assert_eq!(
+            function.encoded_body(),
+            [2, 2, 0x7F, 1, 0x7E, 0x41, 1, 0x0B]
+        );
+    }
+
+    #[test]
+    fn tracks_the_depth_of_nested_blocks() {
+        let mut function = Function::default();
+
+        function.emit(Op::Block).emit(Op::Loop).emit(Op::If);
+        assert_eq!(function.depth(), 3);
+        function.emit(Op::Else).emit(Op::End).emit(Op::End);
+
+        assert_eq!(function.depth(), 1);
+    }
+}

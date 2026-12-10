@@ -1,3 +1,5 @@
+use retro_n64::{Cpu, Recompiler};
+
 use crate::{Emulator, Status};
 
 fn emulator<'a>(handle: *mut Emulator) -> &'a mut Emulator {
@@ -72,4 +74,9 @@ pub extern "C" fn retro_set_output_rate(handle: *mut Emulator, rate: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_field_rate(handle: *mut Emulator) -> f64 {
     emulator(handle).field_rate()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_jit_float(cpu: *mut Cpu, word: u32) -> u32 {
+    Recompiler::float(unsafe { &mut *cpu }, word)
 }

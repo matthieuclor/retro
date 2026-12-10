@@ -42,6 +42,8 @@ const BOOT_STATUS: u64 = 0x2410_00E0;
 const BOOT_CONFIG: u64 = 0x7006_E463;
 const BOOT_CAUSE: u64 = 0x3000_0000;
 const BOOT_EXCEPTION_PC: u64 = u64::MAX;
+
+pub const REGISTERS_OFFSET: usize = std::mem::offset_of!(Cop0, registers);
 const INDEX_MASK: u64 = INDEX_PROBE_FAILURE | 0x3F;
 const WIRED_MASK: u64 = 0x3F;
 const RANDOM_TOP: u64 = 31;
@@ -139,6 +141,18 @@ impl Cop0 {
     #[inline]
     pub fn tick(&mut self) {
         self.ticks += 1;
+        if self.ticks == self.timer {
+            self.registers[CAUSE] |= CAUSE_TIMER;
+            self.schedule_timer();
+        }
+    }
+
+    pub fn ticks_until_timer(&self) -> u64 {
+        self.timer - self.ticks
+    }
+
+    pub fn advance(&mut self, ticks: u64) {
+        self.ticks += ticks;
         if self.ticks == self.timer {
             self.registers[CAUSE] |= CAUSE_TIMER;
             self.schedule_timer();
@@ -269,6 +283,25 @@ mod tests {
 
         assert_eq!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
         assert_eq!(cop0.ticks_to_timer(), 2 * (WORD - 1));
+    }
+
+    #[test]
+    fn advances_several_ticks_up_to_the_timer() {
+        let mut cop0 = Cop0::boot();
+        cop0.write(COMPARE, 3);
+
+        assert_eq!(cop0.ticks_until_timer(), 6);
+
+        cop0.advance(5);
+
+        assert_eq!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+        assert_eq!(cop0.ticks_until_timer(), 1);
+
+        cop0.advance(1);
+
+        assert_ne!(cop0.read(CAUSE) & CAUSE_TIMER, 0);
+        assert_eq!(cop0.read(COUNT), 3);
+        assert_eq!(cop0.ticks_until_timer(), 2 * WORD + 2);
     }
 
     #[test]

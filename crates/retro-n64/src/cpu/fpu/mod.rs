@@ -1,7 +1,7 @@
 mod float;
 mod registers;
 
-pub use registers::Registers;
+pub use registers::{CONTROL_OFFSET, Registers, VALUES_OFFSET};
 
 use float::{
     Float, Outcome, UNIMPLEMENTED, add, check, compare_values, convert, divide, exact,
@@ -90,6 +90,14 @@ impl Cpu {
             bus.write_u64(address, self.fpu.read64(i.rt(), full));
         }
         Ok(())
+    }
+
+    pub(crate) fn float_mode(&self) -> Option<bool> {
+        self.cop1_mode().ok()
+    }
+
+    pub(crate) fn compute_float(&mut self, word: u32) -> bool {
+        self.cop1(Instruction(word)).is_err()
     }
 
     fn cop1_mode(&self) -> Result<bool, Fault> {

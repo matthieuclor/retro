@@ -87,6 +87,7 @@ pub struct Rdp {
     primitive_slope: i32,
     latches: Latches,
     hidden: Vec<u8>,
+    written: Vec<framebuffer::Span>,
     texture_image: tile::Image,
     tiles: [Tile; 8],
     tmem: Tmem,
@@ -116,6 +117,10 @@ fn unpack(word: u64) -> Rgba {
 }
 
 impl Rdp {
+    pub fn take_written(&mut self) -> Vec<framebuffer::Span> {
+        std::mem::take(&mut self.written)
+    }
+
     pub fn push(&mut self, word: u64, rdram: &mut [u8]) -> bool {
         self.pending.push(word);
         let command = (self.pending[0] >> 56) & 0x3F;

@@ -118,6 +118,9 @@ impl Rdp {
             ONE_CYCLE | TWO_CYCLE => self.shade(primitive, &mut memory),
             _ => self.copy(primitive, &mut memory),
         }
+        let written = memory.written();
+        self.written
+            .extend(written.into_iter().filter(|span| !span.is_empty()));
         self.hidden = hidden;
     }
 

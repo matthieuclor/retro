@@ -1,3 +1,4 @@
+import { jitImports } from "./jit.js";
 import { Ring } from "./ring.js";
 
 const WASM = new URL("retro_web.wasm", import.meta.url);
@@ -31,7 +32,8 @@ async function initialize({ canvas, input, audio }) {
   pressed = new Int32Array(input, 0, 1);
   axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
   ring = new Ring(audio);
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(WASM), {});
+  const imports = { env: jitImports(() => wasm) };
+  const { instance } = await WebAssembly.instantiateStreaming(fetch(WASM), imports);
   wasm = instance.exports;
   handle = wasm.retro_new();
   postMessage({ type: "status", text: "Choose a ROM" });

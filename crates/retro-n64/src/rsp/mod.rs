@@ -28,6 +28,19 @@ pub struct Rsp {
     cache: DecodeCache,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    gpr: [u32; 32],
+    vpr: [Vector; 32],
+    vco: u16,
+    vcc: u16,
+    vce: u8,
+    accumulator: [i64; 8],
+    div_in: Option<u16>,
+    div_out: u16,
+    pcs: (u32, u32),
+}
+
 impl Rsp {
     pub fn gpr(&self, index: usize) -> u32 {
         self.gpr[index]
@@ -45,15 +58,53 @@ impl Rsp {
     }
 
     pub fn run(&mut self, bus: &mut Bus, steps: u64) -> u64 {
+        self.execute_steps(bus, steps, false)
+    }
+
+    pub(crate) fn lead(&mut self, bus: &mut Bus, steps: u64) -> u64 {
+        self.execute_steps(bus, steps, true)
+    }
+
+    pub(crate) fn snapshot(&self, bus: &Bus) -> Snapshot {
+        Snapshot {
+            gpr: self.gpr,
+            vpr: self.vpr,
+            vco: self.vco,
+            vcc: self.vcc,
+            vce: self.vce,
+            accumulator: self.accumulator,
+            div_in: self.div_in,
+            div_out: self.div_out,
+            pcs: bus.rsp_pc(),
+        }
+    }
+
+    pub(crate) fn restore(&mut self, snapshot: &Snapshot, bus: &mut Bus) {
+        self.gpr = snapshot.gpr;
+        self.vpr = snapshot.vpr;
+        self.vco = snapshot.vco;
+        self.vcc = snapshot.vcc;
+        self.vce = snapshot.vce;
+        self.accumulator = snapshot.accumulator;
+        self.div_in = snapshot.div_in;
+        self.div_out = snapshot.div_out;
+        bus.set_rsp_pcs(snapshot.pcs.0, snapshot.pcs.1);
+    }
+
+    fn execute_steps(&mut self, bus: &mut Bus, steps: u64, lead: bool) -> u64 {
         let (mut pc, mut next) = bus.rsp_pc();
         let mut executed = 0;
         while executed < steps {
             let decoded = self.cache.get(pc, bus.imem_word(pc));
+            let sync = matches!(decoded.op, Op::Break | Op::Mtc0);
+            if lead && (sync || decoded.op == Op::Mfc0) {
+                break;
+            }
             let branch = self.execute(bus, &decoded, pc, next);
             self.gpr[0] = 0;
             (pc, next) = (next, branch.unwrap_or(next + 4) & PC_MASK);
             executed += 1;
-            if matches!(decoded.op, Op::Break | Op::Mtc0) {
+            if sync {
                 break;
             }
         }

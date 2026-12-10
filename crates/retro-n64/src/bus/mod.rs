@@ -25,6 +25,7 @@ use vi::Vi;
 use crate::{Controller, ControllerPak, Frame, Rdp, Rom, Save};
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
+pub(crate) const CODE_PAGE_SHIFT: u32 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RamSize {
@@ -65,6 +66,8 @@ pub struct Bus {
     rdp: Rdp,
     pending_cycles: u64,
     next_event: u64,
+    code: Vec<u8>,
+    dirty: Vec<u32>,
 }
 
 impl Bus {
@@ -87,6 +90,8 @@ impl Bus {
             rdp: Rdp::default(),
             pending_cycles: 0,
             next_event: 0,
+            code: vec![0; ram.bytes() >> CODE_PAGE_SHIFT],
+            dirty: Vec::new(),
         }
     }
 
@@ -218,6 +223,38 @@ impl Bus {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn rdram(&self) -> &[u8] {
+        &self.rdram
+    }
+
+    pub(crate) fn rdram_size(&self) -> u32 {
+        self.rdram.len() as u32
+    }
+
+    pub(crate) fn memory(&mut self) -> (&mut [u8], &[u8]) {
+        (&mut self.rdram, &self.code)
+    }
+
+    pub(crate) fn mark_code(&mut self, page: usize) {
+        self.code[page] = 1;
+    }
+
+    pub(crate) fn take_dirty(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dirty)
+    }
+
+    fn touch(&mut self, start: usize, length: usize) {
+        let first = start >> CODE_PAGE_SHIFT;
+        let last = (start + length.max(1) - 1) >> CODE_PAGE_SHIFT;
+        for page in first..=last.min(self.code.len().saturating_sub(1)) {
+            if self.code[page] != 0 {
+                self.code[page] = 0;
+                self.dirty.push(page as u32);
+            }
+        }
+    }
+
     #[inline(always)]
     fn read<const N: usize>(&self, address: u32) -> [u8; N] {
         let start = address as usize;
@@ -251,14 +288,20 @@ impl Bus {
     fn write<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         let start = address as usize;
         match self.rdram.get_mut(start..start + N) {
-            Some(target) => target.copy_from_slice(&bytes),
+            Some(target) => {
+                target.copy_from_slice(&bytes);
+                self.touch(start, N);
+            }
             None => self.write_mapped(address, bytes),
         }
     }
 
     fn write_mapped<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         match decode(address) {
-            Target::Rdram(offset) => paste(&mut self.rdram, offset, &bytes),
+            Target::Rdram(offset) => {
+                paste(&mut self.rdram, offset, &bytes);
+                self.touch(offset, N);
+            }
             Target::Dmem(offset) => paste(&mut self.dmem[..], offset, &bytes),
             Target::Imem(offset) => paste(&mut self.imem[..], offset, &bytes),
             Target::PifRam(offset) => {

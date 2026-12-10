@@ -11,6 +11,107 @@ use super::{
 };
 use crate::{RamSize, bus::tests::test_rom};
 
+pub(crate) const IMAGE_SIZE: usize = size_of::<Cpu>();
+
+fn put(image: &mut [u8], offset: u32, bytes: &[u8]) {
+    image[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+}
+
+fn take<const N: usize>(image: &[u8], offset: u32) -> [u8; N] {
+    image[offset as usize..offset as usize + N]
+        .try_into()
+        .unwrap()
+}
+
+impl Cpu {
+    pub(crate) fn image(&self) -> Vec<u8> {
+        let mut image = vec![0; IMAGE_SIZE];
+        let (values, control) = self.fpu.raw();
+        for index in 0..32 {
+            put(
+                &mut image,
+                GPR_OFFSET + 8 * index,
+                &self.gpr[index as usize].to_le_bytes(),
+            );
+            put(
+                &mut image,
+                FPR_OFFSET + 8 * index,
+                &values[index as usize].to_le_bytes(),
+            );
+        }
+        for (offset, value) in [
+            (HI_OFFSET, self.hi),
+            (LO_OFFSET, self.lo),
+            (PC_OFFSET, self.pc),
+            (NEXT_PC_OFFSET, self.next_pc),
+            (STATUS_OFFSET, self.cop0.read(STATUS)),
+        ] {
+            put(&mut image, offset, &value.to_le_bytes());
+        }
+        put(&mut image, FCSR_OFFSET, &control.to_le_bytes());
+        image[DELAY_SLOT_OFFSET as usize] = u8::from(self.delay_slot);
+        image
+    }
+
+    pub(crate) fn restore(&mut self, image: &[u8]) {
+        let word = |offset: u32| u64::from_le_bytes(take(image, offset));
+        self.gpr = std::array::from_fn(|index| word(GPR_OFFSET + 8 * index as u32));
+        let values = std::array::from_fn(|index| word(FPR_OFFSET + 8 * index as u32));
+        self.fpu
+            .set_raw(values, u32::from_le_bytes(take(image, FCSR_OFFSET)));
+        [self.hi, self.lo, self.pc, self.next_pc] =
+            [HI_OFFSET, LO_OFFSET, PC_OFFSET, NEXT_PC_OFFSET].map(word);
+        self.cop0.set(STATUS, word(STATUS_OFFSET));
+        self.delay_slot = image[DELAY_SLOT_OFFSET as usize] != 0;
+    }
+}
+
+#[test]
+fn lays_out_the_registers_for_compiled_code() {
+    use std::mem::offset_of;
+
+    assert_eq!(offset_of!(Cpu, gpr) as u32, GPR_OFFSET);
+    assert_eq!(offset_of!(Cpu, hi) as u32, HI_OFFSET);
+    assert_eq!(offset_of!(Cpu, lo) as u32, LO_OFFSET);
+    assert_eq!(offset_of!(Cpu, pc) as u32, PC_OFFSET);
+    assert_eq!(offset_of!(Cpu, next_pc) as u32, NEXT_PC_OFFSET);
+    assert_eq!(offset_of!(Cpu, delay_slot) as u32, DELAY_SLOT_OFFSET);
+
+    let mut cpu = Cpu::boot(0x8000_0400);
+    cpu.gpr[5] = 0x0123_4567_89AB_CDEF;
+    cpu.delay_slot = true;
+    cpu.fpu
+        .set_raw(std::array::from_fn(|index| index as u64 * 3), 0x0080_0000);
+    let image = cpu.image();
+    let mut copy = Cpu::boot(0);
+    copy.restore(&image);
+
+    assert_eq!(image.len(), IMAGE_SIZE);
+    assert_eq!(copy.image(), image);
+    assert_eq!(copy.fpu, cpu.fpu);
+    assert_eq!(copy.cop0.read(STATUS), cpu.cop0.read(STATUS));
+}
+
+#[test]
+fn predicts_which_memory_the_next_instruction_reaches() {
+    let mut bus = Bus::new(&test_rom(), RamSize::Base);
+    let range = 0x0400_0000..0x0420_0000;
+    bus.write_u32(0x1000, immediate(0x23, 1, 2, 0x10));
+    bus.write_u32(0x1004, immediate(0x0D, 0, 2, 1));
+    let mut cpu = Cpu::boot(0x8000_1000);
+    let mut reaches = |pc: u64, base: u64| {
+        cpu.pc = pc;
+        cpu.gpr[1] = base;
+        cpu.reaches(&bus, &range)
+    };
+
+    assert!(!reaches(0x0000_1000, 0));
+    assert!(reaches(0xFFFF_FFFF_A400_0000, 0));
+    assert!(reaches(0xFFFF_FFFF_8000_1000, 0xFFFF_FFFF_A404_0000));
+    assert!(!reaches(0xFFFF_FFFF_8000_1000, 0xFFFF_FFFF_8000_2000));
+    assert!(!reaches(0xFFFF_FFFF_8000_1004, 0xFFFF_FFFF_A404_0000));
+}
+
 pub(super) const PROGRAM: u32 = 0x8000_1000;
 pub(super) const DATA: u64 = 0xFFFF_FFFF_8000_2000;
 pub(super) const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;

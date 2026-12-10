@@ -72,6 +72,9 @@ impl Bus {
                 self.write_u8(address, byte);
             }
         }
+        if to_rdram {
+            self.touch(dram as usize, length as usize);
+        }
         self.pi.registers[CART_ADDR] = cart.wrapping_add(length);
         self.pi.registers[DRAM_ADDR] = (dram + length + 7) & !7 & DRAM_MASK;
         self.pi.interrupt = true;

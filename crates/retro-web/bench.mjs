@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { jitImports } from "./www/jit.js";
 
 const WASM = new URL("www/retro_web.wasm", import.meta.url);
 const FNV_OFFSET = 0x811c9dc5;
@@ -10,8 +11,9 @@ if (!path) {
   process.exit(1);
 }
 
-const { instance } = await WebAssembly.instantiate(readFileSync(WASM), {});
-const wasm = instance.exports;
+let wasm = null;
+const { instance } = await WebAssembly.instantiate(readFileSync(WASM), { env: jitImports(() => wasm) });
+wasm = instance.exports;
 const handle = wasm.retro_new();
 const rom = readFileSync(path);
 const pointer = wasm.retro_rom(handle, rom.length);

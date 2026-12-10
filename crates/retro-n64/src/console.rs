@@ -1,8 +1,14 @@
-use crate::{Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Rom, Rsp, Save};
+use std::ops::Range;
+
+use crate::{
+    Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Recompiler, Rom, Rsp, Save,
+    recompiler::Progress,
+};
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
 const RSP_STEPS: u8 = 2;
 const CPU_STEPS: u8 = 3;
+const RSP_SPACE: Range<u32> = 0x0400_0000..0x0420_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Console {
@@ -61,11 +67,16 @@ impl Console {
 
     #[inline]
     pub fn step(&mut self) {
+        self.step_cpu();
+        self.rsp_cycle();
+    }
+
+    #[inline]
+    fn step_cpu(&mut self) {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         self.cpu.step(&mut self.bus);
         self.bus.tick(CYCLES_PER_INSTRUCTION);
         self.cycles += CYCLES_PER_INSTRUCTION;
-        self.rsp_cycle();
     }
 
     #[inline]
@@ -77,27 +88,117 @@ impl Console {
         }
     }
 
-    fn advance(&mut self, limit: u64) {
-        let fields = self.bus.fields();
+    fn advance(&mut self, limit: u64, mut recompiler: Option<&mut Recompiler>) {
+        let (fields, mut resume) = (self.bus.fields(), 0);
         while self.cycles < limit && self.bus.fields() == fields {
-            self.step();
+            let compiled = self.cycles >= resume
+                && recompiler
+                    .as_deref_mut()
+                    .is_some_and(|recompiler| self.run_compiled(recompiler, limit, &mut resume));
+            if !compiled {
+                self.step();
+            }
             if self.cpu.spinning() {
                 self.fast_forward(limit);
             }
         }
     }
 
-    fn fast_forward(&mut self, limit: u64) {
+    fn run_compiled(&mut self, recompiler: &mut Recompiler, limit: u64, resume: &mut u64) -> bool {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
-        if !self.cpu.idle(&self.bus) {
-            return;
+        if !self.bus.rsp_halted() {
+            return self.lead(recompiler, limit);
+        }
+        let used = self.run_recompiled(recompiler, limit - self.cycles, resume);
+        self.rsp_phase = self.phase_after(used);
+        used > 0
+    }
+
+    fn run_recompiled(
+        &mut self,
+        recompiler: &mut Recompiler,
+        cycles: u64,
+        resume: &mut u64,
+    ) -> u64 {
+        if !self.cpu.compilable() {
+            return 0;
         }
         let budget = self
             .bus
             .cycles_to_next_event()
+            .min(self.cpu.cycles_to_timer())
+            .min(cycles);
+        let Progress { used, starved } = recompiler.run(&mut self.cpu, &mut self.bus, budget);
+        if starved {
+            *resume = self.cycles + budget;
+        }
+        if used > 0 {
+            self.cpu.advance(used);
+            self.bus.tick(used);
+            self.cycles += used;
+        }
+        used
+    }
+
+    fn lead(&mut self, recompiler: &mut Recompiler, limit: u64) -> bool {
+        let budget = self.bus.cycles_to_next_event().min(limit - self.cycles);
+        let steps = self.rsp_steps(budget);
+        let snapshot = self.rsp.snapshot(&self.bus);
+        self.bus.record_dmem();
+        let led = self.rsp.lead(&mut self.bus, steps);
+        let horizon = if led == steps {
+            budget
+        } else {
+            (3 * led + 2 - u64::from(self.rsp_phase)) / 2
+        };
+        let (start, fields, mut resume) = (self.cycles, self.bus.fields(), 0);
+        while self.cycles - start < horizon && self.bus.fields() == fields {
+            self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
+            let cycles = horizon - (self.cycles - start);
+            if self.cycles >= resume && self.run_recompiled(recompiler, cycles, &mut resume) > 0 {
+                continue;
+            }
+            if self.cpu.reaches(&self.bus, &RSP_SPACE) {
+                break;
+            }
+            self.step_cpu();
+            if self.cpu.spinning() {
+                let idle = self.idle_budget(horizon - (self.cycles - start));
+                self.skip(idle);
+            }
+        }
+        let used = self.cycles - start;
+        let needed = self.rsp_steps(used);
+        if needed < led {
+            self.bus.rewind_dmem();
+            self.rsp.restore(&snapshot, &mut self.bus);
+            self.rsp.run(&mut self.bus, needed);
+        }
+        self.bus.settle_dmem();
+        self.rsp_phase = self.phase_after(used);
+        used > 0
+    }
+
+    fn idle_budget(&mut self, cycles: u64) -> u64 {
+        self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
+        if !self.cpu.idle(&self.bus) {
+            return 0;
+        }
+        self.bus
+            .cycles_to_next_event()
             .min(self.cpu.idle_cycles())
-            .min(limit.saturating_sub(self.cycles))
-            & !1;
+            .min(cycles)
+            & !1
+    }
+
+    fn skip(&mut self, cycles: u64) {
+        self.cpu.skip(cycles);
+        self.bus.tick(cycles);
+        self.cycles += cycles;
+    }
+
+    fn fast_forward(&mut self, limit: u64) {
+        let budget = self.idle_budget(limit.saturating_sub(self.cycles));
         let interrupt = self.bus.interrupt_pending();
         let mut cycles = 0;
         while cycles < budget && self.bus.interrupt_pending() == interrupt {
@@ -108,9 +209,7 @@ impl Console {
                 cycles += self.run_rsp(budget - cycles);
             }
         }
-        self.cpu.skip(cycles);
-        self.bus.tick(cycles);
-        self.cycles += cycles;
+        self.skip(cycles);
     }
 
     fn run_rsp(&mut self, cycles: u64) -> u64 {
@@ -137,6 +236,11 @@ impl Console {
         ((u64::from(self.rsp_phase) + cycles * u64::from(RSP_STEPS)) % u64::from(CPU_STEPS)) as u8
     }
 
+    #[cfg(test)]
+    pub(crate) fn bus_mut(&mut self) -> &mut Bus {
+        &mut self.bus
+    }
+
     pub fn frame(&self) -> Option<Frame> {
         self.bus.frame()
     }
@@ -146,26 +250,34 @@ impl Console {
     }
 
     pub fn run_frame(&mut self) {
-        self.advance(u64::MAX);
+        self.run_frame_with(None);
+    }
+
+    pub fn run_frame_with(&mut self, recompiler: Option<&mut Recompiler>) {
+        self.advance(u64::MAX, recompiler);
     }
 
     pub fn run(&mut self, cycles: u64) {
+        self.run_with(cycles, None);
+    }
+
+    pub fn run_with(&mut self, cycles: u64, mut recompiler: Option<&mut Recompiler>) {
         let limit = self.cycles + cycles;
         while self.cycles < limit {
-            self.advance(limit);
+            self.advance(limit, recompiler.as_deref_mut());
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Interface, Rom, SaveType, bus::tests::test_rom};
 
     const LOOP: u32 = 0x1000_FFFF;
     const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
 
-    fn console(program: &[u32]) -> Console {
+    pub(crate) fn console(program: &[u32]) -> Console {
         let mut bytes = test_rom().data().to_vec();
         for (index, word) in program.iter().enumerate() {
             let offset = 0x1000 + index * 4;

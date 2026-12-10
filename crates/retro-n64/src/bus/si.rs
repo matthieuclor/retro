@@ -39,6 +39,7 @@ impl Bus {
                         *target = *byte;
                     }
                 }
+                self.touch(dram, RAM_SIZE);
                 self.si_complete();
             }
             PIF_WRITE => {

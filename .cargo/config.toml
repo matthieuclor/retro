@@ -3,4 +3,8 @@ cov = "llvm-cov --workspace --show-missing-lines --fail-under-lines 100"
 web = "build -p retro-web --release --target wasm32-unknown-unknown"
 
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128"]
+rustflags = [
+  "-C", "target-feature=+simd128",
+  "-C", "link-arg=--export-table",
+  "-C", "link-arg=--growable-table",
+]

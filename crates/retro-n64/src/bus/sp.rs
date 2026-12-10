@@ -34,6 +34,8 @@ pub struct Sp {
     semaphore: Cell<bool>,
     pc: u32,
     next_pc: u32,
+    journaling: bool,
+    journal: Vec<(u16, u8)>,
 }
 
 impl Default for Sp {
@@ -48,6 +50,8 @@ impl Default for Sp {
             semaphore: Cell::new(false),
             pc: 0,
             next_pc: 4,
+            journaling: false,
+            journal: Vec::new(),
         }
     }
 }
@@ -118,7 +122,26 @@ impl Bus {
     }
 
     pub(crate) fn set_dmem_byte(&mut self, address: u32, value: u8) {
-        self.dmem[(address & OFFSET_MASK) as usize] = value;
+        let offset = (address & OFFSET_MASK) as usize;
+        if self.sp.journaling {
+            self.sp.journal.push((offset as u16, self.dmem[offset]));
+        }
+        self.dmem[offset] = value;
+    }
+
+    pub(crate) fn record_dmem(&mut self) {
+        self.sp.journaling = true;
+    }
+
+    pub(crate) fn rewind_dmem(&mut self) {
+        for (offset, value) in self.sp.journal.drain(..).rev() {
+            self.dmem[usize::from(offset)] = value;
+        }
+    }
+
+    pub(crate) fn settle_dmem(&mut self) {
+        self.sp.journaling = false;
+        self.sp.journal.clear();
     }
 
     fn write_sp_status(&mut self, value: u32) {
@@ -168,6 +191,9 @@ impl Bus {
                 } else if let Some(target) = self.rdram.get_mut(ram) {
                     *target = sp_memory[local];
                 }
+            }
+            if !to_sp {
+                self.touch(dram as usize, length as usize);
             }
             memory = (memory + length) & OFFSET_MASK;
             dram = (dram + length + skip) & DRAM_MASK;
@@ -360,5 +386,25 @@ mod tests {
 
         assert_eq!(bus.imem_word(0x1004), 0x0102_0304);
         assert_eq!(bus.dmem_byte(0x0003), 0xAB);
+    }
+
+    #[test]
+    fn rewinds_the_dmem_writes_it_recorded() {
+        let mut bus = bus();
+        bus.set_dmem_byte(0x10, 1);
+
+        bus.record_dmem();
+        bus.set_dmem_byte(0x10, 2);
+        bus.set_dmem_byte(0x10, 3);
+        bus.set_dmem_byte(0x11, 4);
+        bus.rewind_dmem();
+        bus.settle_dmem();
+        bus.set_dmem_byte(0x12, 5);
+        bus.rewind_dmem();
+
+        assert_eq!(
+            [0x10, 0x11, 0x12].map(|address| bus.dmem_byte(address)),
+            [1, 0, 5]
+        );
     }
 }

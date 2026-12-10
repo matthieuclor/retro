@@ -11,6 +11,9 @@ const CONDITION: u32 = 1 << 23;
 const FLUSH: u32 = 1 << 24;
 const WRITE_MASK: u32 = 0x0183_FFFF;
 
+pub const VALUES_OFFSET: usize = std::mem::offset_of!(Registers, values);
+pub const CONTROL_OFFSET: usize = std::mem::offset_of!(Registers, control);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registers {
     values: [u64; 32],
@@ -81,5 +84,17 @@ impl Registers {
     fn traps(&self, cause: u32) -> bool {
         let enables = self.control >> ENABLES_SHIFT & FLAGS;
         cause & (enables | UNIMPLEMENTED) != 0
+    }
+}
+
+#[cfg(test)]
+impl Registers {
+    pub fn raw(&self) -> ([u64; 32], u32) {
+        (self.values, self.control)
+    }
+
+    pub fn set_raw(&mut self, values: [u64; 32], control: u32) {
+        self.values = values;
+        self.control = control;
     }
 }
