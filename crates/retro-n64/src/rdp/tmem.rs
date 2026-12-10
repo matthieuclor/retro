@@ -105,6 +105,7 @@ impl Tmem {
         self.texel_with_chroma(tile, s, t, 0)
     }
 
+    #[inline(always)]
     pub fn texel_with_chroma(&self, tile: &Tile, s: i32, t: i32, chroma: i32) -> Rgba {
         let base = base(tile, t);
         let s32 = s as u32;

@@ -470,7 +470,7 @@ impl Rdp {
 
     fn combine_final(&mut self, alpha_dither: i32, count: &mut u32) {
         let stage = self.combine.0[1];
-        let bypass = [0, 1, 2].map(|channel| self.inputs.rgb_a(stage.rgb[0], channel));
+        let bypass = self.inputs.rgb_a(stage.rgb[0]);
         let raw = combiner::evaluate(&stage, &self.inputs);
         let key = self.modes.flag(KEY);
         let mut pixel = [0; 4];

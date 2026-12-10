@@ -1,3 +1,5 @@
+use std::array::from_fn;
+
 use super::{
     Rdp,
     combiner::Rgba,
@@ -101,6 +103,27 @@ pub fn saturated((s, t): Coordinates) -> Coordinates {
     (saturate(s), saturate(t))
 }
 
+fn filter(
+    texels: [Rgba; 4],
+    fractions: [i32; 4],
+    t: i32,
+    uppers: [bool; 4],
+    mid: bool,
+    convert: Option<[i32; 3]>,
+) -> Rgba {
+    from_fn(|channel| {
+        let s = fractions[channel];
+        interpolate(
+            texels.map(|texel| texel[channel]),
+            (s, t),
+            uppers[channel],
+            mid && s == 0x10,
+            convert,
+        )
+    })
+}
+
+#[inline(always)]
 fn interpolate(
     texels: [i32; 4],
     (s, t): (i32, i32),
@@ -238,21 +261,9 @@ impl Rdp {
         let color = if bilerp {
             let mid = self.modes.flag(MID_TEXEL) && t_fraction == 0x10;
             let factors = convert.then_some([signed[0], signed[1], signed[2]]);
-            let channel = |channel: usize, fraction: i32, upper: bool| {
-                interpolate(
-                    texels.map(|texel| texel[channel]),
-                    (fraction, t_fraction),
-                    upper,
-                    mid && fraction == 0x10,
-                    factors,
-                )
-            };
-            [
-                channel(0, rg_fraction, upper_rg),
-                channel(1, rg_fraction, upper_rg),
-                channel(2, s_fraction, upper),
-                channel(3, s_fraction, upper),
-            ]
+            let fractions = [rg_fraction, rg_fraction, s_fraction, s_fraction];
+            let uppers = [upper_rg, upper_rg, upper, upper];
+            filter(texels, fractions, t_fraction, uppers, mid, factors)
         } else {
             let pick = |upper: bool| if upper { texels[3] } else { texels[0] };
             self.convert_color(pick(upper_rg), pick(upper)[2])

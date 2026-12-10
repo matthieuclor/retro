@@ -57,21 +57,21 @@ fn selects_the_rgb_inputs() {
     let inputs = inputs();
 
     assert_eq!(
-        (0..9).map(|code| inputs.rgb_a(code, 1)).collect::<Vec<_>>(),
+        (0..9).map(|code| inputs.rgb_a(code)[1]).collect::<Vec<_>>(),
         [2, 6, 10, 0x40, 0xFF, 14, ONE, 17, 0]
     );
     assert_eq!(
-        (6..9).map(|code| inputs.rgb_b(code, 1)).collect::<Vec<_>>(),
+        (6..9).map(|code| inputs.rgb_b(code)[1]).collect::<Vec<_>>(),
         [19, 26, 0]
     );
     assert_eq!(
         (6..17)
-            .map(|code| inputs.rgb_c(code, 1))
+            .map(|code| inputs.rgb_c(code)[1])
             .collect::<Vec<_>>(),
         [23, 4, 8, 12, 0xFF, 0x80, 16, 28, 29, 27, 0]
     );
     assert_eq!(
-        (6..8).map(|code| inputs.rgb_d(code, 1)).collect::<Vec<_>>(),
+        (6..8).map(|code| inputs.rgb_d(code)[1]).collect::<Vec<_>>(),
         [ONE, 0]
     );
 }

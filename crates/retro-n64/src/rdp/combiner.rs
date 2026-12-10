@@ -56,60 +56,59 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    fn common(&self, code: u32, channel: usize) -> Option<i32> {
-        let color = match code {
-            0 => self.combined,
-            1 => self.texel0,
-            2 => self.texel1,
-            3 => self.primitive,
-            4 => self.shade,
-            5 => self.environment,
-            _ => return None,
-        };
-        Some(color[channel])
+    fn common(&self, code: u32) -> Option<Rgba> {
+        match code {
+            0 => Some(self.combined),
+            1 => Some(self.texel0),
+            2 => Some(self.texel1),
+            3 => Some(self.primitive),
+            4 => Some(self.shade),
+            5 => Some(self.environment),
+            _ => None,
+        }
     }
 
-    pub fn rgb_a(&self, code: u32, channel: usize) -> i32 {
-        self.common(code, channel).unwrap_or(match code {
-            6 => ONE,
-            7 => self.noise,
-            _ => 0,
+    pub fn rgb_a(&self, code: u32) -> Rgba {
+        self.common(code).unwrap_or(match code {
+            6 => [ONE; 4],
+            7 => [self.noise; 4],
+            _ => [0; 4],
         })
     }
 
-    fn rgb_b(&self, code: u32, channel: usize) -> i32 {
-        self.common(code, channel).unwrap_or(match code {
-            6 => self.key_center[channel],
-            7 => self.k4,
-            _ => 0,
+    fn rgb_b(&self, code: u32) -> Rgba {
+        self.common(code).unwrap_or(match code {
+            6 => self.key_center,
+            7 => [self.k4; 4],
+            _ => [0; 4],
         })
     }
 
-    fn rgb_c(&self, code: u32, channel: usize) -> i32 {
-        self.common(code, channel).unwrap_or(match code {
-            6 => self.key_scale[channel],
-            7..=12 => self.common(code - 7, ALPHA).unwrap_or(0),
-            13 => self.lod_fraction,
-            14 => self.primitive_lod_fraction,
-            15 => self.k5,
-            _ => 0,
+    fn rgb_c(&self, code: u32) -> Rgba {
+        self.common(code).unwrap_or(match code {
+            6 => self.key_scale,
+            7..=12 => [self.common(code - 7).map_or(0, |color| color[ALPHA]); 4],
+            13 => [self.lod_fraction; 4],
+            14 => [self.primitive_lod_fraction; 4],
+            15 => [self.k5; 4],
+            _ => [0; 4],
         })
     }
 
-    fn rgb_d(&self, code: u32, channel: usize) -> i32 {
-        self.common(code, channel)
-            .unwrap_or(if code == 6 { ONE } else { 0 })
+    fn rgb_d(&self, code: u32) -> Rgba {
+        self.common(code)
+            .unwrap_or(if code == 6 { [ONE; 4] } else { [0; 4] })
     }
 
     fn alpha(&self, code: u32) -> i32 {
-        self.rgb_d(code, ALPHA)
+        self.rgb_d(code)[ALPHA]
     }
 
     fn alpha_c(&self, code: u32) -> i32 {
         match code {
             0 => self.lod_fraction,
             6 => self.primitive_lod_fraction,
-            _ => self.common(code, ALPHA).unwrap_or(0),
+            _ => self.common(code).map_or(0, |color| color[ALPHA]),
         }
     }
 }
@@ -138,14 +137,13 @@ fn equation(a: i32, b: i32, c: i32, d: i32) -> i32 {
 
 pub fn evaluate(stage: &Stage, inputs: &Inputs) -> Rgba {
     let [a, b, c, d] = stage.rgb;
-    let rgb = |channel: usize| {
-        equation(
-            inputs.rgb_a(a, channel),
-            inputs.rgb_b(b, channel),
-            inputs.rgb_c(c, channel),
-            inputs.rgb_d(d, channel),
-        ) & 0x1FFFF
-    };
+    let (a, b, c, d) = (
+        inputs.rgb_a(a),
+        inputs.rgb_b(b),
+        inputs.rgb_c(c),
+        inputs.rgb_d(d),
+    );
+    let rgb = |channel: usize| equation(a[channel], b[channel], c[channel], d[channel]) & 0x1FFFF;
     let [a, b, c, d] = stage.alpha;
     let alpha = equation(
         inputs.alpha(a),
