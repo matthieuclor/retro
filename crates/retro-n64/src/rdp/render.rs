@@ -54,19 +54,16 @@ fn rgb(color: Rgba) -> [i32; 3] {
 }
 
 fn correct_shade(values: &Values, coverage: Coverage, gradients: &Gradients) -> Rgba {
-    let mut shade = [0; 4];
-    for (channel, output) in shade.iter_mut().enumerate() {
-        let value = values[channel] >> 14;
-        let corrected = if coverage.count == 8 {
-            value >> 2
-        } else {
+    let corrected: Rgba = if coverage.count == 8 {
+        std::array::from_fn(|channel| values[channel] >> 16)
+    } else {
+        std::array::from_fn(|channel| {
             let sum = coverage.offset_x * gradients.correct_x[channel]
                 + coverage.offset_y * gradients.correct_y[channel];
-            ((value << 2) + sum) >> 4
-        };
-        *output = combiner::clamp(corrected & 0x1FF);
-    }
-    shade
+            (((values[channel] >> 14) << 2) + sum) >> 4
+        })
+    };
+    corrected.map(|value| combiner::clamp(value & 0x1FF))
 }
 
 fn correct_depth(value: i32, coverage: Coverage, gradients: &Gradients) -> u32 {
@@ -162,11 +159,13 @@ impl Rdp {
         }
         gradients.encoded = depth::encode_slope(gradients.slope);
         let two = self.modes.cycle_type() == TWO_CYCLE;
+        let mut masks = std::mem::take(&mut self.masks);
+        masks.resize(coverage::WIDTH, 0);
         for (index, span) in primitive.spans.iter().enumerate() {
             if !visible(primitive, span) {
                 continue;
             }
-            let masks = coverage::masks(span, flip);
+            coverage::fill(span, flip, &mut masks);
             let mut values = span.values;
             if constant {
                 values[DEPTH] = self.primitive_depth;
@@ -198,6 +197,7 @@ impl Rdp {
                 self.one_cycle(memory, &masks, row, primitive, &gradients);
             }
         }
+        self.masks = masks;
     }
 
     fn one_cycle_level(&self, ahead: Coordinates, far: Position, levels: u32) -> lod::Level {
@@ -220,7 +220,7 @@ impl Rdp {
     fn one_cycle(
         &mut self,
         memory: &mut Memory,
-        masks: &[u8; coverage::WIDTH],
+        masks: &[u8],
         row: Row,
         primitive: &Primitive,
         gradients: &Gradients,
@@ -311,7 +311,7 @@ impl Rdp {
     fn two_cycle(
         &mut self,
         memory: &mut Memory,
-        masks: &[u8; coverage::WIDTH],
+        masks: &[u8],
         row: Row,
         primitive: &Primitive,
         gradients: &Gradients,
@@ -471,7 +471,6 @@ impl Rdp {
 
     fn combine_final(&mut self, alpha_dither: i32, count: &mut u32) {
         let stage = self.combine.0[1];
-        let bypass = self.inputs.rgb_a(stage.rgb[0]);
         let raw = combiner::evaluate(&stage, &self.inputs);
         let key = self.modes.flag(KEY);
         let mut pixel = [0; 4];
@@ -479,13 +478,13 @@ impl Rdp {
             0xFF => 0x100,
             alpha => alpha,
         };
-        let key_alpha = combiner::key_alpha(raw, self.key_width);
+        let source = if key {
+            self.inputs.rgb_a(stage.rgb[0])
+        } else {
+            raw.map(|channel| channel >> 8)
+        };
         for channel in 0..3 {
-            pixel[channel] = combiner::clamp(if key {
-                bypass[channel]
-            } else {
-                raw[channel] >> 8
-            });
+            pixel[channel] = combiner::clamp(source[channel]);
         }
         self.inputs.combined = [raw[0] >> 8, raw[1] >> 8, raw[2] >> 8, raw[3]];
         let scaled = (pixel[3] * *count as i32 + 4) >> 3;
@@ -501,7 +500,7 @@ impl Rdp {
             }
             .min(0xFF)
         } else if key {
-            key_alpha
+            combiner::key_alpha(raw, self.key_width)
         } else {
             match pixel[3] + alpha_dither {
                 alpha if alpha & 0x100 != 0 => 0xFF,

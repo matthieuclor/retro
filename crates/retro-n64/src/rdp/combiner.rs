@@ -56,70 +56,91 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    fn common(&self, code: u32) -> Option<Rgba> {
-        match code {
-            0 => Some(self.combined),
-            1 => Some(self.texel0),
-            2 => Some(self.texel1),
-            3 => Some(self.primitive),
-            4 => Some(self.shade),
-            5 => Some(self.environment),
-            _ => None,
-        }
-    }
-
     pub fn rgb_a(&self, code: u32) -> Rgba {
-        self.common(code).unwrap_or(match code {
+        match code {
+            0 => self.combined,
+            1 => self.texel0,
+            2 => self.texel1,
+            3 => self.primitive,
+            4 => self.shade,
+            5 => self.environment,
             6 => [ONE; 4],
             7 => [self.noise; 4],
             _ => [0; 4],
-        })
+        }
     }
 
     fn rgb_b(&self, code: u32) -> Rgba {
-        self.common(code).unwrap_or(match code {
+        match code {
+            0 => self.combined,
+            1 => self.texel0,
+            2 => self.texel1,
+            3 => self.primitive,
+            4 => self.shade,
+            5 => self.environment,
             6 => self.key_center,
             7 => [self.k4; 4],
             _ => [0; 4],
-        })
+        }
     }
 
     fn rgb_c(&self, code: u32) -> Rgba {
-        self.common(code).unwrap_or(match code {
+        match code {
+            0 => self.combined,
+            1 => self.texel0,
+            2 => self.texel1,
+            3 => self.primitive,
+            4 => self.shade,
+            5 => self.environment,
             6 => self.key_scale,
-            7..=12 => [self.common(code - 7).map_or(0, |color| color[ALPHA]); 4],
+            7..=12 => [self.alpha(code - 7); 4],
             13 => [self.lod_fraction; 4],
             14 => [self.primitive_lod_fraction; 4],
             15 => [self.k5; 4],
             _ => [0; 4],
-        })
+        }
     }
 
     fn rgb_d(&self, code: u32) -> Rgba {
-        self.common(code)
-            .unwrap_or(if code == 6 { [ONE; 4] } else { [0; 4] })
+        match code {
+            0 => self.combined,
+            1 => self.texel0,
+            2 => self.texel1,
+            3 => self.primitive,
+            4 => self.shade,
+            5 => self.environment,
+            6 => [ONE; 4],
+            _ => [0; 4],
+        }
     }
 
     fn alpha(&self, code: u32) -> i32 {
-        self.rgb_d(code)[ALPHA]
+        match code {
+            0 => self.combined[ALPHA],
+            1 => self.texel0[ALPHA],
+            2 => self.texel1[ALPHA],
+            3 => self.primitive[ALPHA],
+            4 => self.shade[ALPHA],
+            5 => self.environment[ALPHA],
+            6 => ONE,
+            _ => 0,
+        }
     }
 
     fn alpha_c(&self, code: u32) -> i32 {
         match code {
             0 => self.lod_fraction,
             6 => self.primitive_lod_fraction,
-            _ => self.common(code).map_or(0, |color| color[ALPHA]),
+            7 => 0,
+            _ => self.alpha(code),
         }
     }
 }
 
 pub fn extend(value: i32) -> i32 {
     let value = value & 0x1FF;
-    if value & 0x180 == 0x180 {
-        value | !0x1FF
-    } else {
-        value
-    }
+    let negative = ((value & (value << 1)) << 23) >> 31;
+    value | (negative & !0x1FF)
 }
 
 pub fn clamp(value: i32) -> i32 {

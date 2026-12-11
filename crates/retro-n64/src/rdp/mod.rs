@@ -40,6 +40,7 @@ const ANTIALIAS: u32 = 3;
 const PRIMITIVE_DEPTH: u32 = 2;
 const RANDOM_ALPHA: u32 = 1;
 const ALPHA_COMPARE: u32 = 0;
+const MAX_WORDS: usize = 22;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Modes(u64);
@@ -76,7 +77,8 @@ struct Latches {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rdp {
-    pending: Vec<u64>,
+    pending: [u64; MAX_WORDS],
+    count: usize,
     modes: Modes,
     clip: Clip,
     color_image: Image,
@@ -91,6 +93,7 @@ pub struct Rdp {
     primitive_slope: i32,
     latches: Latches,
     hidden: Vec<u8>,
+    masks: Vec<u8>,
     texture_image: tile::Image,
     tiles: [Tile; 8],
     tmem: Tmem,
@@ -121,21 +124,23 @@ fn unpack(word: u64) -> Rgba {
 
 impl Rdp {
     pub fn push(&mut self, word: u64, rdram: &Cells) -> bool {
-        self.pending.push(word);
+        self.pending[self.count] = word;
+        self.count += 1;
         let command = (self.pending[0] >> 56) & 0x3F;
-        if self.pending.len() < length(command) {
+        if self.count < length(command) {
             return false;
         }
-        let words = std::mem::take(&mut self.pending);
+        let pending = self.pending;
+        let words = &pending[..std::mem::take(&mut self.count)];
         let field = |shift: u32, mask: u64| ((word >> shift) & mask) as i32;
         match command {
-            0x08..=0x0F => self.draw(&Setup::triangle(&words), rdram),
+            0x08..=0x0F => self.draw(&Setup::triangle(words), rdram),
             0x24 | 0x25 | 0x36 => {
                 let inclusive = matches!(self.modes.cycle_type(), COPY | FILL);
                 let setup = if command == 0x36 {
                     Setup::rectangle(words[0], inclusive)
                 } else {
-                    Setup::texture_rectangle(&words, inclusive, command == 0x25)
+                    Setup::texture_rectangle(words, inclusive, command == 0x25)
                 };
                 self.draw(&setup, rdram);
             }

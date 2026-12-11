@@ -18,15 +18,22 @@ fn left_edge(x: i32, mask: u8) -> u8 {
     (0x0F >> (((x & 7) + 1) >> 1)) as u8 & mask
 }
 
+#[cfg(test)]
 pub fn masks(span: &Span, flip: bool) -> [u8; WIDTH] {
     let mut masks = [0; WIDTH];
+    fill(span, flip, &mut masks);
+    masks
+}
+
+pub fn fill(span: &Span, flip: bool, masks: &mut [u8]) {
     let (start, end) = if flip {
         (span.right, span.left)
     } else {
         (span.left, span.right)
     };
     if end < start {
-        return masks;
+        masks[span.right as usize] = 0;
+        return;
     }
     let (start, end) = (start as usize, end as usize);
     masks[start..=end].fill(0xFF);
@@ -67,7 +74,6 @@ pub fn masks(span: &Span, flip: bool) -> [u8; WIDTH] {
             masks[first] |= (inner & outer) << shift;
         }
     }
-    masks
 }
 
 pub fn decode(mask: u8) -> Coverage {

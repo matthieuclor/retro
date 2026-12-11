@@ -267,13 +267,16 @@ pub fn dither(mode: u32, color: [i32; 3], value: i32) -> [i32; 3] {
         } else {
             value
         };
-        if threshold < (*component & 7) {
-            *component = if *component > 247 {
-                255
-            } else {
-                (*component & 0xF8) + 8
-            };
-        }
+        let raised = if *component > 247 {
+            255
+        } else {
+            (*component & 0xF8) + 8
+        };
+        *component = if threshold < (*component & 7) {
+            raised
+        } else {
+            *component
+        };
     }
     output
 }
