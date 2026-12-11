@@ -16,6 +16,8 @@ const LENGTH_MASK: u32 = 0x00FF_FFFF;
 const LENGTH_READBACK: u32 = 0x7F;
 const STATUS_INTERRUPT: u32 = 1 << 3;
 const STATUS_BUSY: u32 = 0b11;
+const STATUS_IO_BUSY: u32 = 0b10;
+const WORD: u32 = 4;
 const CLEAR_INTERRUPT: u32 = 1 << 1;
 const RESET: u32 = 1;
 const DOMAIN_MASK: u32 = 0xFF;
@@ -32,6 +34,8 @@ pub struct Pi {
     registers: [u32; 16],
     interrupt: bool,
     remaining: u64,
+    io: u64,
+    latch: u32,
 }
 
 impl Pi {
@@ -42,6 +46,15 @@ impl Pi {
         self.registers[base + PULSE] = u32::from(pulse);
         self.registers[base + PAGE] = u32::from(page) & PAGE_MASK;
         self.registers[base + RELEASE] = u32::from(page >> 4);
+    }
+
+    pub(super) fn latched(&self) -> Option<[u8; 4]> {
+        (self.io > 0).then(|| self.latch.to_be_bytes())
+    }
+
+    pub(super) fn latch(&mut self, address: u32, word: u32) {
+        self.latch = word;
+        self.io = self.duration(address, WORD);
     }
 
     fn duration(&self, cart: u32, length: u32) -> u64 {
@@ -78,7 +91,8 @@ impl Bus {
                 } else {
                     0
                 };
-                interrupt | busy
+                let io = if self.pi.io > 0 { STATUS_IO_BUSY } else { 0 };
+                interrupt | busy | io
             }
             _ => self.pi.registers[index],
         }
@@ -129,6 +143,7 @@ impl Bus {
     }
 
     pub(super) fn pi_tick(&mut self, cycles: u64) {
+        self.pi.io = self.pi.io.saturating_sub(cycles);
         if self.pi.remaining == 0 {
             return;
         }

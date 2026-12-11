@@ -13,6 +13,9 @@ const INODE_CHECKSUM: usize = 1;
 const FIRST_FILE_PAGE: usize = 5;
 const FREE_PAGE: u8 = 0x03;
 const POLYNOMIAL: u8 = 0x85;
+const RUMBLE_PROBE: std::ops::Range<usize> = 0x8000..0x9000;
+const RUMBLE_MOTOR: std::ops::Range<usize> = 0xC000..0xD000;
+const RUMBLE_PRESENT: u8 = 0x80;
 const ADDRESS_TABLE: [u8; 11] = [
     0x01, 0x1A, 0x0D, 0x1C, 0x0E, 0x07, 0x19, 0x16, 0x0B, 0x1F, 0x15,
 ];
@@ -54,7 +57,7 @@ impl ControllerPak {
         &self.data
     }
 
-    pub(crate) fn read(&self, address: usize) -> [u8; BLOCK] {
+    fn read(&self, address: usize) -> [u8; BLOCK] {
         let mut block = [0; BLOCK];
         if let Some(source) = self.data.get(address..address + BLOCK) {
             block.copy_from_slice(source);
@@ -62,9 +65,70 @@ impl ControllerPak {
         block
     }
 
-    pub(crate) fn write(&mut self, address: usize, block: &[u8]) {
+    fn write(&mut self, address: usize, block: &[u8]) {
         if let Some(target) = self.data.get_mut(address..address + BLOCK) {
             target.copy_from_slice(block);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RumblePak {
+    motor: bool,
+}
+
+impl RumblePak {
+    pub fn rumbling(&self) -> bool {
+        self.motor
+    }
+
+    fn read(&self, address: usize) -> [u8; BLOCK] {
+        if RUMBLE_PROBE.contains(&address) {
+            [RUMBLE_PRESENT; BLOCK]
+        } else {
+            [0; BLOCK]
+        }
+    }
+
+    fn write(&mut self, address: usize, block: &[u8]) {
+        if RUMBLE_MOTOR.contains(&address) {
+            self.motor = block[BLOCK - 1] != 0;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accessory {
+    ControllerPak(ControllerPak),
+    RumblePak(RumblePak),
+}
+
+impl Accessory {
+    pub fn controller_pak(&self) -> Option<&ControllerPak> {
+        match self {
+            Self::ControllerPak(pak) => Some(pak),
+            Self::RumblePak(_) => None,
+        }
+    }
+
+    pub fn rumbling(&self) -> bool {
+        match self {
+            Self::ControllerPak(_) => false,
+            Self::RumblePak(pak) => pak.rumbling(),
+        }
+    }
+
+    pub(crate) fn read(&self, address: usize) -> [u8; BLOCK] {
+        match self {
+            Self::ControllerPak(pak) => pak.read(address),
+            Self::RumblePak(pak) => pak.read(address),
+        }
+    }
+
+    pub(crate) fn write(&mut self, address: usize, block: &[u8]) {
+        match self {
+            Self::ControllerPak(pak) => pak.write(address, block),
+            Self::RumblePak(pak) => pak.write(address, block),
         }
     }
 }
@@ -130,6 +194,38 @@ mod tests {
         assert_eq!(data[0x100..0x200], inodes);
         assert_eq!(data[0x200..0x300], inodes);
         assert!(data[0x300..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn answers_the_probe_and_drives_the_motor_like_a_rumble_pak() {
+        let mut pak = Accessory::RumblePak(RumblePak::default());
+
+        assert_eq!(pak.read(0x8000), [0x80; BLOCK]);
+        assert_eq!(pak.read(0x8FE0), [0x80; BLOCK]);
+        assert_eq!(pak.read(0x9000), [0; BLOCK]);
+        assert_eq!(pak.controller_pak(), None);
+
+        pak.write(0x8000, &[0xFE; BLOCK]);
+        assert_eq!(pak.read(0x8000), [0x80; BLOCK]);
+        assert!(!pak.rumbling());
+
+        pak.write(0xC000, &[0x01; BLOCK]);
+        assert!(pak.rumbling());
+        pak.write(0xD000, &[0x00; BLOCK]);
+        assert!(pak.rumbling());
+        pak.write(0xCFE0, &[0x00; BLOCK]);
+        assert!(!pak.rumbling());
+    }
+
+    #[test]
+    fn keeps_a_controller_pak_still_and_readable() {
+        let mut pak = Accessory::ControllerPak(ControllerPak::with_data(&[0x07; 4]));
+
+        pak.write(0x20, &[0x09; BLOCK]);
+
+        assert!(!pak.rumbling());
+        assert_eq!(pak.read(0)[..5], [0x07, 0x07, 0x07, 0x07, 0]);
+        assert_eq!(pak.controller_pak().unwrap().data()[0x20], 0x09);
     }
 
     #[test]

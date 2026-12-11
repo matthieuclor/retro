@@ -1,4 +1,4 @@
-use retro_n64::{Console, Frame, RamSize, Recompiler, Rom};
+use retro_n64::{Accessory, Console, ControllerPak, Frame, RamSize, Recompiler, Rom, RumblePak};
 
 use crate::{input::controller, resampler::Resampler};
 
@@ -12,9 +12,29 @@ pub enum Status {
     Empty = 1,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum AccessoryKind {
+    None = 0,
+    ControllerPak = 1,
+    RumblePak = 2,
+}
+
+impl AccessoryKind {
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::ControllerPak,
+            2 => Self::RumblePak,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Emulator {
     rom: Vec<u8>,
+    transfer: Vec<u8>,
+    game: u64,
     console: Option<Console>,
     recompiler: Option<Recompiler>,
     audio: Vec<f32>,
@@ -33,6 +53,7 @@ impl Emulator {
         self.audio.clear();
         self.resampler = Resampler::default();
         self.console = Rom::parse(&self.rom).ok().map(|rom| {
+            self.game = rom.header.check_code;
             let mut console = Console::new(&rom, RamSize::Expanded);
             console.spawn_rdp();
             console
@@ -40,6 +61,67 @@ impl Emulator {
         self.recompiler = recompiler();
         self.rom = Vec::new();
         self.console.is_some()
+    }
+
+    pub fn game(&self) -> u64 {
+        self.game
+    }
+
+    pub fn transfer_buffer(&mut self, length: usize) -> &mut [u8] {
+        self.transfer.clear();
+        self.transfer.resize(length, 0);
+        &mut self.transfer
+    }
+
+    pub fn save(&self) -> &[u8] {
+        self.console
+            .as_ref()
+            .and_then(|console| console.bus().save())
+            .map_or(&[], |save| save.data())
+    }
+
+    pub fn load_save(&mut self) {
+        let bytes = std::mem::take(&mut self.transfer);
+        if let Some(console) = self.console.as_mut()
+            && let Some(mut save) = console.bus().save().cloned()
+        {
+            save.load(&bytes);
+            console.set_save(Some(save));
+        }
+    }
+
+    pub fn pak(&self, port: usize) -> &[u8] {
+        self.console
+            .as_ref()
+            .and_then(|console| console.bus().accessory(port))
+            .and_then(Accessory::controller_pak)
+            .map_or(&[], ControllerPak::data)
+    }
+
+    pub fn set_accessory(&mut self, port: usize, kind: AccessoryKind) {
+        let bytes = std::mem::take(&mut self.transfer);
+        let accessory = match kind {
+            AccessoryKind::None => None,
+            AccessoryKind::ControllerPak if bytes.is_empty() => {
+                Some(Accessory::ControllerPak(ControllerPak::default()))
+            }
+            AccessoryKind::ControllerPak => {
+                Some(Accessory::ControllerPak(ControllerPak::with_data(&bytes)))
+            }
+            AccessoryKind::RumblePak => Some(Accessory::RumblePak(RumblePak::default())),
+        };
+        if let Some(console) = self.console.as_mut()
+            && port < PORTS
+        {
+            console.insert_accessory(port, accessory);
+        }
+    }
+
+    pub fn rumbling(&self, port: usize) -> bool {
+        self.console
+            .as_ref()
+            .and_then(|console| console.bus().accessory(port))
+            .is_some_and(Accessory::rumbling)
     }
 
     pub fn set_output_rate(&mut self, rate: u32) {
@@ -198,6 +280,50 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1, 1));
         assert_eq!(emulator.audio(), [0.0; 4]);
         assert!(emulator.field_rate() > 0.0);
+    }
+
+    #[test]
+    fn keeps_saves_and_accessories_for_the_frontend() {
+        let mut bytes = rom(&[LOOP, 0]);
+        bytes[0x10..0x18].copy_from_slice(&0x0123_4567_89AB_CDEF_u64.to_be_bytes());
+        bytes[0x3C..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x20]);
+        let mut emulator = Emulator::default();
+        assert_eq!(emulator.save(), &[] as &[u8]);
+        assert_eq!(emulator.pak(0), &[] as &[u8]);
+        assert!(!emulator.rumbling(0));
+        emulator.transfer_buffer(4).fill(1);
+        emulator.load_save();
+        emulator.set_accessory(0, AccessoryKind::RumblePak);
+        emulator.rom_buffer(bytes.len()).copy_from_slice(&bytes);
+        assert!(emulator.load());
+
+        assert_eq!(emulator.game(), 0x0123_4567_89AB_CDEF);
+        assert_eq!(emulator.save().len(), 0x800);
+        assert_eq!(emulator.pak(0).len(), 0x8000);
+        emulator.transfer_buffer(2).copy_from_slice(&[7, 8]);
+        emulator.load_save();
+        assert_eq!(emulator.save()[..3], [7, 8, 0xFF]);
+
+        emulator.transfer_buffer(1).fill(9);
+        emulator.set_accessory(1, AccessoryKind::ControllerPak);
+        assert_eq!(emulator.pak(1)[..2], [9, 0]);
+        emulator.set_accessory(2, AccessoryKind::ControllerPak);
+        assert_eq!(emulator.pak(2)[0x20..0x3A], emulator.pak(0)[0x20..0x3A]);
+        emulator.set_accessory(0, AccessoryKind::RumblePak);
+        assert_eq!(emulator.pak(0), &[] as &[u8]);
+        assert!(!emulator.rumbling(0));
+        emulator.set_accessory(1, AccessoryKind::None);
+        assert_eq!(emulator.pak(1), &[] as &[u8]);
+        emulator.set_accessory(9, AccessoryKind::RumblePak);
+        assert!(!emulator.rumbling(9));
+    }
+
+    #[test]
+    fn decodes_accessory_codes_from_the_page() {
+        assert_eq!(AccessoryKind::from_code(0), AccessoryKind::None);
+        assert_eq!(AccessoryKind::from_code(1), AccessoryKind::ControllerPak);
+        assert_eq!(AccessoryKind::from_code(2), AccessoryKind::RumblePak);
+        assert_eq!(AccessoryKind::from_code(7), AccessoryKind::None);
     }
 
     #[test]

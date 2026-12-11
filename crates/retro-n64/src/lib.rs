@@ -20,7 +20,7 @@ pub use console::Console;
 pub use controller::Controller;
 pub use cpu::{Cpu, Exception, Instruction};
 pub use frame::Frame;
-pub use pak::{ControllerPak, PAK_BYTES};
+pub use pak::{Accessory, ControllerPak, PAK_BYTES, RumblePak};
 use rdp::Rdp;
 pub use recompiler::{EXPORT, Engine, FLOAT, Machine, RSP, Recompiler, RspMachine};
 pub use rom::{ByteOrder, Header, Rom, RomError, VideoStandard};

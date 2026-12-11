@@ -1,5 +1,5 @@
 use crate::{
-    Controller, ControllerPak,
+    Accessory, Controller,
     pak::{address, crc},
 };
 
@@ -17,7 +17,7 @@ const BLOCK: usize = 32;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Port {
     pub controller: Option<Controller>,
-    pub pak: Option<ControllerPak>,
+    pub pak: Option<Accessory>,
     fresh: bool,
 }
 
@@ -29,7 +29,7 @@ impl Port {
         }
     }
 
-    pub fn insert(&mut self, pak: Option<ControllerPak>) {
+    pub fn insert(&mut self, pak: Option<Accessory>) {
         self.fresh = pak.is_some();
         self.pak = pak;
     }
@@ -58,7 +58,7 @@ impl Port {
         }
     }
 
-    fn ready(&mut self, high: u8, low: u8) -> Option<(&mut ControllerPak, usize)> {
+    fn ready(&mut self, high: u8, low: u8) -> Option<(&mut Accessory, usize)> {
         if self.fresh {
             return None;
         }
@@ -90,11 +90,16 @@ impl Port {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ControllerPak, RumblePak};
 
     fn port(pak: Option<ControllerPak>) -> Port {
         let mut port = Port::plugged();
-        port.insert(pak);
+        port.insert(pak.map(Accessory::ControllerPak));
         port
+    }
+
+    fn controller_pak(port: &Port) -> &ControllerPak {
+        port.pak.as_ref().unwrap().controller_pak().unwrap()
     }
 
     fn write_request(high: u8, low: u8, value: u8) -> Vec<u8> {
@@ -172,8 +177,7 @@ mod tests {
             Some(Some(vec![!0xEB]))
         );
 
-        let pak = port.pak.as_ref().unwrap();
-        assert_eq!(&pak.data()[0x20..0x40], &[0x80; BLOCK]);
+        assert_eq!(&controller_pak(&port).data()[0x20..0x40], &[0x80; BLOCK]);
         let mut block = vec![0x80; BLOCK];
         block.push(0xB8);
         assert_eq!(port.respond(&[READ_PAK, 0x00, 0x35]), Some(Some(block)));
@@ -192,6 +196,20 @@ mod tests {
         let mut empty = vec![0; BLOCK];
         empty.push(0x00);
         assert_eq!(port.respond(&[READ_PAK, 0x80, 0x01]), Some(Some(empty)));
-        assert_eq!(port.pak, Some(ControllerPak::default()));
+        assert_eq!(controller_pak(&port), &ControllerPak::default());
+    }
+
+    #[test]
+    fn spins_a_rumble_pak_through_the_joybus() {
+        let mut port = Port::plugged();
+        port.insert(Some(Accessory::RumblePak(RumblePak::default())));
+        port.respond(&[INFO]);
+
+        let mut probe = vec![0x80; BLOCK];
+        probe.push(crc(&probe));
+        assert_eq!(port.respond(&[READ_PAK, 0x80, 0x01]), Some(Some(probe)));
+        port.respond(&write_request(0xC0, 0x1B, 0x01));
+
+        assert!(port.pak.as_ref().unwrap().rumbling());
     }
 }

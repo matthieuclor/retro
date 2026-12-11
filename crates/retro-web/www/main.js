@@ -12,9 +12,13 @@ const AXES = {
   KeyJ: [2, -1], KeyL: [2, 1], KeyI: [3, -1], KeyK: [3, 1],
 };
 
+const RUMBLE_PULSE = 200;
+
 const status = document.getElementById("status");
 const metrics = document.getElementById("metrics");
 const held = new Set();
+let rumbling = false;
+let pulsed = 0;
 
 if (crossOriginIsolated) {
   start();
@@ -32,6 +36,7 @@ function start() {
   worker.onmessage = ({ data }) => {
     if (data.type === "status") status.textContent = data.text;
     if (data.type === "stats") showStats(data);
+    if (data.type === "rumble") rumble(data.on);
   };
   worker.postMessage({ type: "init", canvas, input, audio: ring }, [canvas]);
 
@@ -43,6 +48,10 @@ function start() {
   });
   addEventListener("keyup", (event) => held.delete(event.code));
   addEventListener("blur", () => held.clear());
+
+  document.getElementById("accessory").addEventListener("change", (event) => {
+    worker.postMessage({ type: "accessory", kind: Number(event.target.value) });
+  });
 
   let audio = null;
   document.getElementById("rom").addEventListener("change", async (event) => {
@@ -56,9 +65,31 @@ function start() {
 
   const poll = () => {
     writeInput(pressed, axes);
+    pulse();
     requestAnimationFrame(poll);
   };
   poll();
+}
+
+function gamepad() {
+  return navigator.getGamepads().find((pad) => pad?.mapping === "standard");
+}
+
+function rumble(on) {
+  rumbling = on;
+  pulsed = 0;
+  if (!on) gamepad()?.vibrationActuator?.reset();
+}
+
+function pulse() {
+  const now = performance.now();
+  if (!rumbling || now - pulsed < RUMBLE_PULSE / 2) return;
+  pulsed = now;
+  gamepad()?.vibrationActuator?.playEffect("dual-rumble", {
+    duration: RUMBLE_PULSE,
+    strongMagnitude: 1,
+    weakMagnitude: 0.5,
+  });
 }
 
 function showStats(stats) {
@@ -105,7 +136,7 @@ function writeInput(pressed, axes) {
     if (code in BUTTONS) buttons |= 1 << BUTTONS[code];
     if (code in AXES) values[AXES[code][0]] += AXES[code][1];
   }
-  const pad = navigator.getGamepads().find((gamepad) => gamepad?.mapping === "standard");
+  const pad = gamepad();
   if (pad) {
     pad.buttons.forEach((button, index) => {
       if (button.pressed) buttons |= 1 << index;

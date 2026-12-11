@@ -1,5 +1,5 @@
 use super::port::Port;
-use crate::{Controller, ControllerPak, Save};
+use crate::{Accessory, Controller, Save};
 
 pub const RAM_SIZE: usize = 0x40;
 
@@ -57,13 +57,13 @@ impl Pif {
         }
     }
 
-    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
+    pub fn insert_accessory(&mut self, port: usize, pak: Option<Accessory>) {
         if let Some(slot) = self.ports.get_mut(port) {
             slot.insert(pak);
         }
     }
 
-    pub fn pak(&self, port: usize) -> Option<&ControllerPak> {
+    pub fn accessory(&self, port: usize) -> Option<&Accessory> {
         self.ports.get(port)?.pak.as_ref()
     }
 
@@ -72,7 +72,7 @@ impl Pif {
             return;
         }
         let command = self.ram[COMMAND];
-        self.configured = command & CONFIGURE != 0;
+        self.configured |= command & CONFIGURE != 0;
         self.ram[COMMAND] &= !CONFIGURE;
         if !self.booted && command & TERMINATE_BOOT != 0 {
             self.booted = true;
@@ -214,7 +214,7 @@ fn reply(area: &mut [u8], response: Option<Option<Vec<u8>>>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SaveType;
+    use crate::{ControllerPak, RumblePak, SaveType};
 
     fn configured(frame: &[u8]) -> Pif {
         let mut pif = Pif::default();
@@ -317,16 +317,23 @@ mod tests {
     }
 
     #[test]
-    fn runs_only_frames_configured_by_the_last_command_write() {
-        let mut pif = configured(&[0x01, 0x03, 0x00, 0, 0, 0, 0xFE]);
+    fn waits_for_a_configured_frame_then_keeps_running_it() {
+        let mut pif = Pif::default();
+        pif.ram[..7].copy_from_slice(&[0x01, 0x03, 0x00, 0, 0, 0, 0xFE]);
         pif.ram[COMMAND] = 0x04;
         pif.written(0x3C, 4);
         pif.execute(None);
         assert_eq!(&pif.ram[3..6], &[0, 0, 0]);
 
+        pif.ram[COMMAND] = CONFIGURE;
+        pif.written(0, RAM_SIZE);
+        pif.written(0, RAM_SIZE);
+        pif.execute(None);
+        assert_eq!(&pif.ram[3..6], &[0x05, 0x00, 0x02]);
+
         pif.ram[0x10] = 0xAA;
         pif.written(0x10, 4);
-        assert_eq!(pif.ram[COMMAND], 0x04);
+        assert_eq!(pif.ram[COMMAND], 0);
     }
 
     #[test]
@@ -423,10 +430,13 @@ mod tests {
     fn keeps_a_controller_pak_per_port() {
         let mut pif = Pif::default();
 
-        pif.insert_pak(2, Some(ControllerPak::default()));
+        pif.insert_accessory(2, Some(Accessory::ControllerPak(ControllerPak::default())));
 
-        assert_eq!(pif.pak(2), Some(&ControllerPak::default()));
-        assert_eq!(pif.pak(0), None);
+        assert_eq!(
+            pif.accessory(2),
+            Some(&Accessory::ControllerPak(ControllerPak::default()))
+        );
+        assert_eq!(pif.accessory(0), None);
     }
 
     #[test]
@@ -434,7 +444,7 @@ mod tests {
         let mut pif = Pif::default();
 
         pif.set_controller(7, None);
-        pif.insert_pak(7, Some(ControllerPak::default()));
+        pif.insert_accessory(7, Some(Accessory::RumblePak(RumblePak::default())));
 
         assert_eq!(pif, Pif::default());
     }

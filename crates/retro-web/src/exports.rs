@@ -1,6 +1,6 @@
 use retro_n64::{Bus, Cpu, Recompiler, Rsp};
 
-use crate::{Emulator, Status};
+use crate::{AccessoryKind, Emulator, Status};
 
 fn emulator<'a>(handle: *mut Emulator) -> &'a mut Emulator {
     unsafe { &mut *handle }
@@ -19,6 +19,51 @@ pub extern "C" fn retro_rom(handle: *mut Emulator, length: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_load(handle: *mut Emulator) -> bool {
     emulator(handle).load()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_game(handle: *mut Emulator) -> u64 {
+    emulator(handle).game()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_transfer(handle: *mut Emulator, length: usize) -> *mut u8 {
+    emulator(handle).transfer_buffer(length).as_mut_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_save(handle: *mut Emulator) -> *const u8 {
+    emulator(handle).save().as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_save_size(handle: *mut Emulator) -> usize {
+    emulator(handle).save().len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_load_save(handle: *mut Emulator) {
+    emulator(handle).load_save();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_pak(handle: *mut Emulator, port: usize) -> *const u8 {
+    emulator(handle).pak(port).as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_pak_size(handle: *mut Emulator, port: usize) -> usize {
+    emulator(handle).pak(port).len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_set_accessory(handle: *mut Emulator, port: usize, kind: u32) {
+    emulator(handle).set_accessory(port, AccessoryKind::from_code(kind));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_rumbling(handle: *mut Emulator, port: usize) -> bool {
+    emulator(handle).rumbling(port)
 }
 
 #[unsafe(no_mangle)]

@@ -27,7 +27,7 @@ use sp::Sp;
 use vi::{Scan, Vi};
 
 use crate::{
-    Controller, ControllerPak, Frame, Rdp, Rom, Save, dmem::Dmem, rdp::Footprint, rdram::Rdram,
+    Accessory, Controller, Frame, Rdp, Rom, Save, dmem::Dmem, rdp::Footprint, rdram::Rdram,
 };
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
@@ -253,12 +253,12 @@ impl Bus {
         self.pif.set_controller(port, controller);
     }
 
-    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
-        self.pif.insert_pak(port, pak);
+    pub fn insert_accessory(&mut self, port: usize, accessory: Option<Accessory>) {
+        self.pif.insert_accessory(port, accessory);
     }
 
-    pub fn pak(&self, port: usize) -> Option<&ControllerPak> {
-        self.pif.pak(port)
+    pub fn accessory(&self, port: usize) -> Option<&Accessory> {
+        self.pif.accessory(port)
     }
 
     pub fn set_save(&mut self, save: Option<Save>) {
@@ -353,7 +353,10 @@ impl Bus {
             Target::Rdram(offset) => self.rdram.load(offset).unwrap_or([0; N]),
             Target::Dmem(offset) => copy(&self.dmem[..], offset),
             Target::Imem(offset) => copy(&self.imem[..], offset),
-            Target::CartridgeRom(offset) => copy(&self.cartridge, offset),
+            Target::CartridgeRom(offset) => match self.pi.latched() {
+                Some(word) if N <= 4 => copy(&word, address as usize % 4),
+                _ => copy(&self.cartridge, offset),
+            },
             Target::PifRam(offset) => copy(&self.pif.ram, offset),
             Target::CartridgeSave(offset) => {
                 let mut bytes = [0; N];
@@ -400,7 +403,12 @@ impl Bus {
                 paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
                 self.write_register(interface, index, u32::from_be_bytes(word));
             }
-            Target::CartridgeRom(_) | Target::RdramRegisters | Target::Unmapped => {}
+            Target::CartridgeRom(_) => {
+                let mut word = [0; 4];
+                paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
+                self.pi.latch(address, u32::from_be_bytes(word));
+            }
+            Target::RdramRegisters | Target::Unmapped => {}
         }
     }
 }
@@ -538,12 +546,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reads_the_cartridge_but_ignores_writes() {
+    fn latches_cartridge_writes_until_the_pi_is_idle_again() {
         let mut bus = bus();
         let original = bus.read_u32(0x1000_1000);
 
-        bus.write_u32(0x1000_1000, 0xDEAD_BEEF);
+        bus.write_u8(0x1000_1001, 0xAB);
+        assert_eq!(bus.read_u32(0x1000_0000), 0x00AB_0000);
+        assert_eq!(bus.read_u32(0x0460_0010) & 0b11, 0b10);
 
+        bus.write_u32(0x1000_1000, 0xDEAD_BEEF);
+        assert_eq!(bus.read_u32(0x1000_0000), 0xDEAD_BEEF);
+        assert_eq!(bus.read_u16(0x1000_0002), 0xBEEF);
+        assert_eq!(bus.read_u64(0x1000_0000), 0x8037_1240_0000_0000);
+
+        bus.tick(1_000);
+        assert_eq!(bus.read_u32(0x0460_0010), 0);
         assert_eq!(bus.read_u32(0x1000_0000), 0x8037_1240);
         assert_eq!(bus.read_u32(0x1000_1000), original);
         assert_eq!(bus.read_u32(0x1100_0000), 0);

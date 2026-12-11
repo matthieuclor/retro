@@ -6,6 +6,6 @@ mod input;
 mod jit;
 mod resampler;
 
-pub use emulator::{Emulator, Status};
+pub use emulator::{AccessoryKind, Emulator, Status};
 pub use input::controller;
 pub use resampler::Resampler;

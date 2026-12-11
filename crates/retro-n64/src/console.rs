@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::{
-    Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Recompiler, Rom, Rsp, Save,
+    Accessory, Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Recompiler, Rom, Rsp, Save,
     recompiler::Progress,
 };
 
@@ -24,7 +24,7 @@ impl Console {
         let mut bus = Bus::new(rom, ram);
         bus.boot(rom);
         bus.set_save(rom.header.save_type().map(Save::new));
-        bus.insert_pak(0, Some(ControllerPak::default()));
+        bus.insert_accessory(0, Some(Accessory::ControllerPak(ControllerPak::default())));
         let cpu = if rom.encrypted_boot_code() {
             Cpu::resume(bus.load_game_code(rom), X105_BOOT_COUNT)
         } else {
@@ -59,8 +59,8 @@ impl Console {
         self.bus.set_controller(port, controller);
     }
 
-    pub fn insert_pak(&mut self, port: usize, pak: Option<ControllerPak>) {
-        self.bus.insert_pak(port, pak);
+    pub fn insert_accessory(&mut self, port: usize, accessory: Option<Accessory>) {
+        self.bus.insert_accessory(port, accessory);
     }
 
     pub fn set_save(&mut self, save: Option<Save>) {
@@ -307,7 +307,7 @@ impl Console {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{Interface, Rom, SaveType, bus::tests::test_rom};
+    use crate::{Interface, Rom, RumblePak, SaveType, bus::tests::test_rom};
 
     const LOOP: u32 = 0x1000_FFFF;
     const VECTOR: u64 = 0xFFFF_FFFF_8000_0180;
@@ -415,16 +415,35 @@ pub(crate) mod tests {
         let mut save = Save::new(SaveType::Eeprom4K);
         save.load(&[0x42; 8]);
         console.set_save(Some(save.clone()));
-        console.insert_pak(1, Some(ControllerPak::with_data(&[0x24; 4])));
+        console.insert_accessory(
+            1,
+            Some(Accessory::ControllerPak(ControllerPak::with_data(
+                &[0x24; 4],
+            ))),
+        );
+        console.insert_accessory(2, Some(Accessory::RumblePak(RumblePak::default())));
 
         assert_eq!(console.bus().save(), Some(&save));
         assert_eq!(
-            console.bus().pak(1).unwrap().data()[..5],
+            console
+                .bus()
+                .accessory(1)
+                .unwrap()
+                .controller_pak()
+                .unwrap()
+                .data()[..5],
             [0x24, 0x24, 0x24, 0x24, 0]
         );
-        assert_eq!(console.bus().pak(0), Some(&ControllerPak::default()));
-        assert_eq!(console.bus().pak(2), None);
-        assert_eq!(console.bus().pak(9), None);
+        assert_eq!(
+            console.bus().accessory(0),
+            Some(&Accessory::ControllerPak(ControllerPak::default()))
+        );
+        assert_eq!(
+            console.bus().accessory(2),
+            Some(&Accessory::RumblePak(RumblePak::default()))
+        );
+        assert_eq!(console.bus().accessory(3), None);
+        assert_eq!(console.bus().accessory(9), None);
     }
 
     #[test]
