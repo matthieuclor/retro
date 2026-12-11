@@ -8,6 +8,8 @@ const DRAM_ADDR: usize = 1;
 const RD_LEN: usize = 2;
 const WR_LEN: usize = 3;
 const STATUS: usize = 4;
+const DMA_FULL_REGISTER: usize = 5;
+const DMA_BUSY_REGISTER: usize = 6;
 const SEMAPHORE: usize = 7;
 const PC: usize = 8;
 
@@ -21,7 +23,10 @@ const GRANULE_SHIFT: usize = 6;
 
 pub const HALTED: u32 = 1;
 pub const BROKE: u32 = 1 << 1;
+const DMA_BUSY: u32 = 1 << 2;
+const DMA_FULL: u32 = 1 << 3;
 const SSTEP: u32 = 1 << 5;
+const DMA_BYTES_PER_TEN_CYCLES: u64 = 37;
 const INTBREAK: u32 = 1 << 6;
 const SIGNALS: u32 = 8;
 
@@ -36,6 +41,8 @@ pub struct Sp {
     semaphore: Cell<bool>,
     pc: u32,
     next_pc: u32,
+    queued_until: u64,
+    busy_until: u64,
 }
 
 impl Default for Sp {
@@ -50,6 +57,8 @@ impl Default for Sp {
             semaphore: Cell::new(false),
             pc: 0,
             next_pc: 4,
+            queued_until: 0,
+            busy_until: 0,
         }
     }
 }
@@ -60,7 +69,9 @@ impl Bus {
             MEM_ADDR => self.sp.mem_addr,
             DRAM_ADDR => self.sp.dram_addr,
             RD_LEN | WR_LEN => (self.sp.skip << 20) | LENGTH_READBACK,
-            STATUS => self.sp.status,
+            STATUS => self.sp.status | self.dma_status(),
+            DMA_FULL_REGISTER => u32::from(self.dma_status() & DMA_FULL != 0),
+            DMA_BUSY_REGISTER => u32::from(self.dma_status() & DMA_BUSY != 0),
             SEMAPHORE => u32::from(self.sp.semaphore.replace(true)),
             PC => self.sp.pc,
             _ => 0,
@@ -77,6 +88,35 @@ impl Bus {
             SEMAPHORE => self.sp.semaphore.set(value & 1 != 0),
             PC => self.set_rsp_pc(value & PC_MASK),
             _ => {}
+        }
+    }
+
+    fn dma_status(&self) -> u32 {
+        let now = self.now();
+        let full = if now < self.sp.queued_until {
+            DMA_FULL
+        } else {
+            0
+        };
+        let busy = if now < self.sp.busy_until {
+            DMA_BUSY
+        } else {
+            0
+        };
+        full | busy
+    }
+
+    fn occupy_dma(&mut self, bytes: u64) {
+        let now = self.now();
+        let start = self.sp.busy_until.max(now);
+        self.sp.queued_until = start;
+        self.sp.busy_until = start + (bytes * 10).div_ceil(DMA_BYTES_PER_TEN_CYCLES);
+    }
+
+    pub(crate) fn dma_horizon(&self) -> u64 {
+        match self.sp.busy_until.saturating_sub(self.now()) {
+            0 => u64::MAX,
+            remaining => remaining.next_multiple_of(2),
         }
     }
 
@@ -165,6 +205,7 @@ impl Bus {
         let bank = self.sp.pending_mem_addr & BANK;
         let mut memory = self.sp.pending_mem_addr & OFFSET_MASK;
         let mut dram = self.sp.pending_dram_addr;
+        self.occupy_dma(u64::from(length * rows));
         for _ in 0..rows {
             let mut offset = 0;
             while offset < length {
@@ -268,6 +309,30 @@ mod tests {
 
         assert_eq!(bus.read_u32(0x3000), 0x1111_1111);
         assert_eq!(bus.read_u32(0x3008), 0);
+    }
+
+    #[test]
+    fn stays_busy_for_the_length_of_a_transfer_and_queues_the_next() {
+        let mut bus = bus();
+
+        bus.write_u32(SP + 8, 0x0000_0FF8);
+        bus.write_u32(SP + 8, 0x0000_0007);
+
+        assert_eq!(bus.read_u32(SP + 0x10), HALTED | DMA_BUSY | DMA_FULL);
+        assert_eq!((bus.read_u32(SP + 0x14), bus.read_u32(SP + 0x18)), (1, 1));
+
+        bus.tick(1108);
+
+        assert_eq!(bus.read_u32(SP + 0x10), HALTED | DMA_BUSY);
+        assert_eq!((bus.read_u32(SP + 0x14), bus.read_u32(SP + 0x18)), (0, 1));
+
+        assert_eq!(bus.dma_horizon(), 4);
+
+        bus.tick(3);
+
+        assert_eq!(bus.read_u32(SP + 0x10), HALTED);
+        assert_eq!(bus.dma_horizon(), u64::MAX);
+        assert_eq!((bus.read_u32(SP + 0x14), bus.read_u32(SP + 0x18)), (0, 0));
     }
 
     #[test]

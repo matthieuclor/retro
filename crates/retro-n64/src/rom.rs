@@ -1,3 +1,5 @@
+mod saves;
+
 use crate::SaveType;
 use std::fmt;
 
@@ -11,6 +13,14 @@ const HALFWIDTH_KATAKANA: u32 = 0xFF61;
 const REPLACEMENT: char = '\u{FFFD}';
 const HOMEBREW: [u8; 2] = *b"ED";
 
+const X103_BOOT_CODE: u32 = 0x0B05_0EE0;
+const X105_BOOT_CODE: u32 = 0x98BC_2C86;
+const X106_BOOT_CODE: u32 = 0xACC8_580A;
+const X102_SEED: u8 = 0x3F;
+const X103_SEED: u8 = 0x78;
+const X105_SEED: u8 = 0x91;
+const X106_SEED: u8 = 0x85;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
     BigEndian,
@@ -23,6 +33,16 @@ pub enum VideoStandard {
     Ntsc,
     Pal,
     Mpal,
+}
+
+impl VideoStandard {
+    pub fn tv_type(self) -> u32 {
+        match self {
+            Self::Pal => 0,
+            Self::Ntsc => 1,
+            Self::Mpal => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +98,7 @@ impl Header {
 
     pub fn save_type(&self) -> Option<SaveType> {
         if self.unique_code != HOMEBREW {
-            return None;
+            return saves::save_type(self);
         }
         match self.version >> 4 {
             1 => Some(SaveType::Eeprom4K),
@@ -147,6 +167,45 @@ impl Rom {
     pub fn boot_code(&self) -> &[u8] {
         &self.data[HEADER_SIZE..BOOT_CODE_END]
     }
+
+    pub fn encrypted_boot_code(&self) -> bool {
+        crc32(self.boot_code()) == X105_BOOT_CODE
+    }
+
+    pub fn cic_seed(&self) -> u8 {
+        seed(crc32(self.boot_code()))
+    }
+}
+
+fn seed(boot_code: u32) -> u8 {
+    match boot_code {
+        X103_BOOT_CODE => X103_SEED,
+        X105_BOOT_CODE => X105_SEED,
+        X106_BOOT_CODE => X106_SEED,
+        _ => X102_SEED,
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn forge_x105_boot_code(bytes: &mut [u8]) {
+    let last = BOOT_CODE_END - 4;
+    let state = !crc32(&bytes[HEADER_SIZE..last]);
+    let goal = (0..32).fold(!X105_BOOT_CODE, |crc, _| {
+        if crc & 0x8000_0000 != 0 {
+            ((crc ^ 0xEDB8_8320) << 1) | 1
+        } else {
+            crc << 1
+        }
+    });
+    bytes[last..BOOT_CODE_END].copy_from_slice(&(goal ^ state).to_le_bytes());
 }
 
 fn reorder<const WIDTH: usize>(bytes: &[u8]) -> Result<Vec<u8>, RomError> {
@@ -233,7 +292,7 @@ mod tests {
             }
         );
         assert_eq!(rom.header.game_code(), "NSME");
-        assert_eq!(rom.header.save_type(), None);
+        assert_eq!(rom.header.save_type(), Some(SaveType::Eeprom4K));
         assert_eq!(rom.boot_code().len(), 0xFC0);
         assert_eq!(rom.boot_code()[0], 0xAB);
     }
@@ -302,6 +361,55 @@ mod tests {
 
             assert_eq!(rom.header.video_standard(), standard, "{destination}");
         }
+    }
+
+    #[test]
+    fn numbers_the_video_standard_like_the_ipl3() {
+        assert_eq!(
+            [VideoStandard::Pal, VideoStandard::Ntsc, VideoStandard::Mpal]
+                .map(VideoStandard::tv_type),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn checksums_the_boot_code_with_crc32() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn recognizes_the_encrypted_boot_code_of_the_x105() {
+        let mut bytes = big_endian_rom(b"GAME", b'E');
+        let plain = Rom::parse(&bytes).unwrap();
+        forge_x105_boot_code(&mut bytes);
+        let encrypted = Rom::parse(&bytes).unwrap();
+
+        assert!(!plain.encrypted_boot_code());
+        assert!(encrypted.encrypted_boot_code());
+        assert_eq!(encrypted.cic_seed(), 0x91);
+    }
+
+    #[test]
+    fn picks_the_seed_of_the_cic_matching_the_boot_code() {
+        assert_eq!(
+            [
+                0x6170_A4A1,
+                0x90BB_6CB5,
+                0x0B05_0EE0,
+                0x98BC_2C86,
+                0xACC8_580A,
+                0
+            ]
+            .map(seed),
+            [0x3F, 0x3F, 0x78, 0x91, 0x85, 0x3F]
+        );
+        assert_eq!(
+            Rom::parse(&big_endian_rom(b"GAME", b'E'))
+                .unwrap()
+                .cic_seed(),
+            0x3F
+        );
     }
 
     #[test]

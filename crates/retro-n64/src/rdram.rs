@@ -286,6 +286,7 @@ impl Rdram {
             reads: Some(range.clone()),
             writes: [None, None],
             sync: false,
+            clocks: 0,
         });
         let worker = self.worker.as_ref()?;
         worker.flush();

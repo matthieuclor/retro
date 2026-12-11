@@ -5,6 +5,9 @@ pub const RAM_SIZE: usize = 0x40;
 
 const COMMAND: usize = RAM_SIZE - 1;
 const CONFIGURE: u8 = 0x01;
+const CHALLENGE: u8 = 0x02;
+const CHALLENGE_START: usize = 0x30;
+const CHALLENGE_NIBBLES: usize = 30;
 const TERMINATE_BOOT: u8 = 0x08;
 const CHANNELS: usize = 5;
 const PORTS: usize = 4;
@@ -17,6 +20,11 @@ const NEXT_CHANNEL: u8 = 0x00;
 const RESET_CHANNEL: u8 = 0xFD;
 const END: u8 = 0xFE;
 const NOP: u8 = 0xFF;
+const JOYBUS_BASE: u64 = 13_600;
+const CONTROLLER_COMMAND: u64 = 22_000;
+const EMPTY_PORT_COMMAND: u64 = 18_000;
+const ACCESSORY_COMMAND: u64 = 20_000;
+const SHORT_COMMAND: u64 = 1_420;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pif {
@@ -72,7 +80,43 @@ impl Pif {
         }
     }
 
+    pub fn joybus_cycles(&self) -> u64 {
+        let (mut clocks, mut index, mut channel) = (JOYBUS_BASE, 0, 0);
+        while index < RAM_SIZE && channel < CHANNELS {
+            match self.ram[index] {
+                END => {
+                    clocks += SHORT_COMMAND;
+                    break;
+                }
+                NOP => {
+                    clocks += SHORT_COMMAND;
+                    index += 1;
+                }
+                NEXT_CHANNEL | RESET_CHANNEL => {
+                    clocks += SHORT_COMMAND;
+                    channel += 1;
+                    index += 1;
+                }
+                transmit => {
+                    let receive = self.ram.get(index + 1).map_or(0, |&byte| byte & LENGTH);
+                    index += 2 + usize::from(transmit & LENGTH) + usize::from(receive);
+                    clocks += match self.ports.get(channel) {
+                        Some(port) if port.controller.is_some() => CONTROLLER_COMMAND,
+                        Some(_) => EMPTY_PORT_COMMAND,
+                        None => ACCESSORY_COMMAND,
+                    };
+                    channel += 1;
+                }
+            }
+        }
+        clocks * 3 / 2
+    }
+
     pub fn execute(&mut self, mut save: Option<&mut Save>) {
+        if self.ram[COMMAND] & CHALLENGE != 0 {
+            self.challenge();
+            return;
+        }
         if !self.configured {
             return;
         }
@@ -119,6 +163,39 @@ impl Pif {
                 Some(save.respond(request))
             }
         }
+    }
+}
+
+impl Pif {
+    fn challenge(&mut self) {
+        let area = &mut self.ram[CHALLENGE_START..COMMAND];
+        let mut nibbles = [0; CHALLENGE_NIBBLES];
+        for (pair, byte) in nibbles.as_chunks_mut::<2>().0.iter_mut().zip(area.iter()) {
+            *pair = [byte >> 4, byte & 0xF];
+        }
+        respond(&mut nibbles);
+        for (byte, pair) in area.iter_mut().zip(nibbles.as_chunks::<2>().0) {
+            *byte = (pair[0] << 4) | pair[1];
+        }
+        self.ram[COMMAND] &= !CHALLENGE;
+    }
+}
+
+fn respond(nibbles: &mut [u8]) {
+    let (mut key, mut carry) = (5_u8, true);
+    for nibble in nibbles {
+        if *nibble & 1 == 0 {
+            key += 8;
+        }
+        if key & 2 == 0 {
+            key += 4;
+        }
+        let mixed = (key + *nibble) & 0xF;
+        key = if carry { mixed } else { mixed + 7 };
+        let sum = ((key + mixed) & 0xF) + mixed + u8::from(carry);
+        carry = sum >= 0x10;
+        key = !sum & 0xF;
+        *nibble = key;
     }
 }
 
@@ -242,14 +319,76 @@ mod tests {
     #[test]
     fn runs_only_frames_configured_by_the_last_command_write() {
         let mut pif = configured(&[0x01, 0x03, 0x00, 0, 0, 0, 0xFE]);
-        pif.ram[COMMAND] = 0x02;
+        pif.ram[COMMAND] = 0x04;
         pif.written(0x3C, 4);
         pif.execute(None);
         assert_eq!(&pif.ram[3..6], &[0, 0, 0]);
 
         pif.ram[0x10] = 0xAA;
         pif.written(0x10, 4);
-        assert_eq!(pif.ram[COMMAND], 0x02);
+        assert_eq!(pif.ram[COMMAND], 0x04);
+    }
+
+    #[test]
+    fn times_the_joybus_by_the_devices_it_talks_to() {
+        let mut pif = Pif::default();
+        let frame = [
+            NOP,
+            0x01,
+            0x04,
+            0x01,
+            0,
+            0,
+            0,
+            0,
+            0x01,
+            0x04,
+            0x01,
+            0,
+            0,
+            0,
+            0,
+            NEXT_CHANNEL,
+            RESET_CHANNEL,
+            0x02,
+            0x08,
+            0x04,
+            0x00,
+        ];
+        pif.ram[..frame.len()].copy_from_slice(&frame);
+
+        assert_eq!(
+            pif.joybus_cycles(),
+            (13_600 + 1_420 + 22_000 + 18_000 + 2 * 1_420 + 20_000) * 3 / 2
+        );
+
+        pif.ram[0] = END;
+        assert_eq!(pif.joybus_cycles(), (13_600 + 1_420) * 3 / 2);
+
+        pif.ram = [NOP; RAM_SIZE];
+        pif.ram[COMMAND] = 0x01;
+        assert_eq!(pif.joybus_cycles(), (13_600 + 63 * 1_420 + 22_000) * 3 / 2);
+    }
+
+    #[test]
+    fn answers_the_cic_challenge_in_place() {
+        let mut pif = Pif::default();
+        pif.ram[CHALLENGE_START..COMMAND].copy_from_slice(&[
+            0x8B, 0x00, 0x62, 0x00, 0x18, 0x00, 0x06, 0x00, 0x01, 0x00, 0xC0, 0x00, 0xB0, 0x00,
+            0x00,
+        ]);
+        pif.ram[COMMAND] = CHALLENGE;
+        pif.written(0, RAM_SIZE);
+
+        pif.execute(None);
+
+        assert_eq!(
+            &pif.ram[CHALLENGE_START..],
+            &[
+                0x3E, 0xC6, 0xC0, 0x4E, 0xBD, 0x37, 0x15, 0x55, 0x5A, 0x8C, 0x2A, 0x8C, 0xD3, 0x71,
+                0x71, 0x00,
+            ]
+        );
     }
 
     #[test]

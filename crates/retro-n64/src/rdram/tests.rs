@@ -71,6 +71,7 @@ fn settles_inline_commands_as_they_complete() {
         reads: Some(0..0x10),
         writes: [Some(0x800..0x2000), None],
         sync: false,
+        clocks: 0,
     };
 
     rdram.issue(&effects);
@@ -100,6 +101,7 @@ fn ignores_empty_and_distant_regions() {
         reads: Some(0x900..0x1000),
         writes: [Some(0x10..0x10), None],
         sync: false,
+        clocks: 0,
     });
 
     assert!(rdram.fences().iter().all(|fence| fence.get() == 0));

@@ -9,6 +9,7 @@ const CYCLES_PER_INSTRUCTION: u64 = 1;
 const RSP_STEPS: u8 = 2;
 const CPU_STEPS: u8 = 3;
 const RSP_SPACE: Range<u32> = 0x0400_0000..0x0420_0000;
+const X105_BOOT_COUNT: u32 = 23_437_500;
 
 pub struct Console {
     cpu: Cpu,
@@ -21,10 +22,16 @@ pub struct Console {
 impl Console {
     pub fn new(rom: &Rom, ram: RamSize) -> Self {
         let mut bus = Bus::new(rom, ram);
-        let entry = bus.boot(&rom.header);
+        bus.boot(rom);
         bus.set_save(rom.header.save_type().map(Save::new));
+        bus.insert_pak(0, Some(ControllerPak::default()));
+        let cpu = if rom.encrypted_boot_code() {
+            Cpu::resume(bus.load_game_code(rom), X105_BOOT_COUNT)
+        } else {
+            Cpu::ipl3(rom.header.video_standard().tv_type(), rom.cic_seed())
+        };
         Self {
-            cpu: Cpu::boot(entry),
+            cpu,
             rsp: Rsp::default(),
             bus,
             rsp_phase: 0,
@@ -144,7 +151,11 @@ impl Console {
     }
 
     fn lead(&mut self, recompiler: &mut Recompiler, limit: u64) -> bool {
-        let budget = self.bus.cycles_to_next_event().min(limit - self.cycles);
+        let budget = self
+            .bus
+            .cycles_to_next_event()
+            .min(limit - self.cycles)
+            .min(self.bus.dma_horizon());
         let steps = self.rsp_steps(budget);
         let snapshot = self.rsp.snapshot(&self.bus);
         self.bus.dmem_mut().record();
@@ -205,14 +216,16 @@ impl Console {
         let interrupt = self.bus.interrupt_pending();
         let mut cycles = 0;
         while cycles < budget && self.bus.interrupt_pending() == interrupt {
-            if self.bus.rsp_halted() {
+            let used = if self.bus.rsp_halted() {
                 self.rsp_phase = self.phase_after(budget - cycles);
-                cycles = budget;
+                budget - cycles
             } else {
-                cycles += self.run_rsp(budget - cycles, recompiler.as_deref_mut());
-            }
+                let chunk = (budget - cycles).min(self.bus.dma_horizon());
+                self.run_rsp(chunk, recompiler.as_deref_mut())
+            };
+            self.skip(used);
+            cycles += used;
         }
-        self.skip(cycles);
     }
 
     fn run_rsp(&mut self, cycles: u64, recompiler: Option<&mut Recompiler>) -> u64 {
@@ -305,16 +318,46 @@ pub(crate) mod tests {
             let offset = 0x1000 + index * 4;
             bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
         }
-        Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base)
+        let mut console = Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base);
+        console
+            .bus
+            .rdram_mut()
+            .view_mut(0x400..0x10_0400)
+            .unwrap()
+            .copy_from_slice(&bytes[0x1000..0x10_1000]);
+        console.cpu = Cpu::boot(0x8000_0400);
+        console
     }
 
     #[test]
-    fn boots_the_cartridge_at_its_entry_point() {
-        let mut console = console(&[LOOP, 0]);
+    fn starts_the_ipl3_with_the_registers_left_by_the_pif() {
+        let mut bytes = test_rom().data().to_vec();
+        bytes[0x3E] = b'E';
+        let mut console = Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base);
         console.spawn_rdp();
 
+        assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_A400_0040);
+        assert_eq!(
+            [11, 20, 22, 29].map(|index| console.cpu().gpr(index)),
+            [0xFFFF_FFFF_A400_0040, 1, 0x3F, 0xFFFF_FFFF_A400_1FF0]
+        );
+        assert_eq!(
+            console.bus().read_u32(0x0400_0040),
+            u32::from_be_bytes(bytes[0x40..0x44].try_into().unwrap())
+        );
+    }
+
+    #[test]
+    fn boots_games_with_an_encrypted_ipl3_straight_into_their_code() {
+        let mut bytes = test_rom().data().to_vec();
+        crate::rom::forge_x105_boot_code(&mut bytes);
+        let console = Console::new(&Rom::parse(&bytes).unwrap(), RamSize::Base);
+
         assert_eq!(console.cpu().pc(), 0xFFFF_FFFF_8000_0400);
-        assert_eq!(console.bus().read_u32(0x400), LOOP);
+        assert_eq!(
+            console.bus().read_u32(0x400),
+            u32::from_be_bytes(bytes[0x1000..0x1004].try_into().unwrap())
+        );
     }
 
     #[test]
@@ -379,7 +422,8 @@ pub(crate) mod tests {
             console.bus().pak(1).unwrap().data()[..5],
             [0x24, 0x24, 0x24, 0x24, 0]
         );
-        assert_eq!(console.bus().pak(0), None);
+        assert_eq!(console.bus().pak(0), Some(&ControllerPak::default()));
+        assert_eq!(console.bus().pak(2), None);
         assert_eq!(console.bus().pak(9), None);
     }
 

@@ -544,6 +544,7 @@ fn leaves_pages_the_rdp_still_uses_to_the_interpreter() {
         reads,
         writes: [writes, None],
         sync: false,
+        clocks: 0,
     };
     let stopped = 0xFFFF_FFFF_8000_0408;
 

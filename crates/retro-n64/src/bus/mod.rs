@@ -72,6 +72,7 @@ pub struct Bus {
     rdp: Option<Box<Rdp>>,
     footprint: Footprint,
     pending_cycles: u64,
+    elapsed: u64,
     next_event: u64,
     capture: VecDeque<(Scan, u64)>,
     shown: Option<Frame>,
@@ -100,6 +101,7 @@ impl Bus {
             rdp: Some(Box::default()),
             footprint: Footprint::default(),
             pending_cycles: 0,
+            elapsed: 0,
             next_event: 0,
             capture: VecDeque::new(),
             shown: None,
@@ -220,22 +222,31 @@ impl Bus {
         }
     }
 
+    fn now(&self) -> u64 {
+        self.elapsed + self.pending_cycles
+    }
+
     pub fn cycles_to_next_event(&self) -> u64 {
         self.next_event.saturating_sub(self.pending_cycles)
     }
 
     fn sync(&mut self) {
         let cycles = std::mem::take(&mut self.pending_cycles);
+        self.elapsed += cycles;
         if self.vi.tick(cycles) {
             self.mi.raise(mi::VI);
         }
         self.ai_tick(cycles);
         self.pi_tick(cycles);
+        self.si_tick(cycles);
+        self.dp_tick();
         self.next_event = self
             .vi
             .cycles_to_next_line()
             .min(self.ai_cycles_to_next_frame())
-            .min(self.pi_cycles_to_completion());
+            .min(self.pi_cycles_to_completion())
+            .min(self.si_cycles_to_completion())
+            .min(self.dp_cycles_to_completion());
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
@@ -381,7 +392,7 @@ impl Bus {
             Target::PifRam(offset) => {
                 paste(&mut self.pif.ram, offset, &bytes);
                 self.pif.written(offset, N);
-                self.si_complete();
+                self.si_start(si::DIRECT_WRITE_CYCLES);
             }
             Target::CartridgeSave(offset) => self.write_save(offset, &bytes),
             Target::Register(interface, index) => {

@@ -149,6 +149,10 @@ impl Decoded {
         usize::from(self.rd & 31)
     }
 
+    pub fn holds_the_lead(&self) -> bool {
+        self.op == Op::Mfc0 && !DMA_STATE.contains(&self.immediate)
+    }
+
     pub fn sa(&self) -> usize {
         usize::from(self.sa & 31)
     }
@@ -291,6 +295,8 @@ fn cop0(rs: usize) -> Op {
     }
 }
 
+const DMA_STATE: [u32; 2] = [0x0404_0014, 0x0404_0018];
+
 fn cop0_register(rd: u32) -> u32 {
     const SP_REGISTERS: u32 = 0x0404_0000;
     const DP_REGISTERS: u32 = 0x0410_0000;
@@ -380,6 +386,17 @@ fn compute(funct: u32) -> Op {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lets_the_lead_run_through_reads_of_the_dma_state() {
+        let mfc0 = |rd: u32| decode(0x4000_0000 | (8 << 16) | (rd << 11));
+
+        assert_eq!(
+            [4, 5, 6, 11].map(|rd| mfc0(rd).holds_the_lead()),
+            [true, false, false, true]
+        );
+        assert!(!decode(0x2402_FFFC).holds_the_lead());
+    }
 
     #[test]
     fn decodes_the_fields_each_operation_needs() {

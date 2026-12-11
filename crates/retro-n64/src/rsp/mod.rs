@@ -151,7 +151,7 @@ impl Rsp {
         while executed < steps {
             let decoded = self.cache.get(pc, bus.imem_word(pc));
             let sync = matches!(decoded.op, Op::Break | Op::Mtc0);
-            if lead && (sync || decoded.op == Op::Mfc0) {
+            if lead && (sync || decoded.holds_the_lead()) {
                 stopped = true;
                 break;
             }

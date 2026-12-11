@@ -222,7 +222,7 @@ mod tests {
     fn times_transfers_with_the_domain_settings_of_the_header() {
         let rom = test_rom();
         let mut bus = Bus::new(&rom, RamSize::Base);
-        bus.boot(&rom.header);
+        bus.boot(&rom);
 
         let settings = [0x14, 0x18, 0x1C, 0x20].map(|offset| bus.read_u32(PI + offset));
         bus.write_u32(PI + 4, 0x1000_1000);

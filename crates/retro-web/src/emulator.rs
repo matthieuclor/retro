@@ -119,14 +119,17 @@ mod tests {
     use super::*;
 
     const LOOP: u32 = 0x1000_FFFF;
+    const IPL3: [u32; 4] = [0x3C09_B000, 0x3529_1000, 0x0120_0008, 0];
 
     fn rom(program: &[u32]) -> Vec<u8> {
         let mut bytes = vec![0; 0x10_1000 + program.len() * 4];
         bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
         bytes[0x08..0x0C].copy_from_slice(&0x8000_0400_u32.to_be_bytes());
-        for (index, word) in program.iter().enumerate() {
-            let offset = 0x1000 + index * 4;
-            bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        for (start, code) in [(0x40, &IPL3[..]), (0x1000, program)] {
+            for (index, word) in code.iter().enumerate() {
+                let offset = start + index * 4;
+                bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+            }
         }
         bytes
     }

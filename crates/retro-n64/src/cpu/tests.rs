@@ -1,6 +1,6 @@
 use super::{
     cop0::{
-        BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, CAUSE_TIMER, COMPARE, CONFIG, EPC,
+        BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, CAUSE_TIMER, COMPARE, CONFIG, COUNT, EPC,
         ERROR_EPC, LLADDR, PRID, STATUS, STATUS_BEV, STATUS_ERL, STATUS_EXL, STATUS_IE,
     },
     *,
@@ -188,6 +188,14 @@ fn boots_at_the_entry_with_the_documented_stack() {
     assert_eq!(cpu.gpr(29), 0xFFFF_FFFF_A400_1FF0);
     assert_eq!(cpu.cop0.read(STATUS), 0x2410_00E0);
     assert_eq!(cpu.cop0.read(CONFIG), 0x7006_E463);
+}
+
+#[test]
+fn resumes_at_the_entry_with_the_time_already_spent_booting() {
+    let cpu = Cpu::resume(PROGRAM, 23_437_500);
+
+    assert_eq!(cpu.pc(), 0xFFFF_FFFF_8000_1000);
+    assert_eq!(cpu.cop0.read(COUNT), 23_437_500);
 }
 
 #[test]

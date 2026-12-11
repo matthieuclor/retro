@@ -1,6 +1,17 @@
 pub const PAK_BYTES: usize = 0x8000;
 
 const BLOCK: usize = 32;
+const PAGE: usize = 256;
+const PAGES: usize = PAK_BYTES / PAGE;
+const ID_BLOCKS: [usize; 4] = [0x20, 0x60, 0x80, 0xC0];
+const DEVICE_ID: usize = 0x19;
+const BANK_SIZE: usize = 0x1A;
+const ID_CHECKSUM: usize = 0x1C;
+const ID_CHECKSUM_BASE: u16 = 0xFFF2;
+const INODE_PAGES: [usize; 2] = [1, 2];
+const INODE_CHECKSUM: usize = 1;
+const FIRST_FILE_PAGE: usize = 5;
+const FREE_PAGE: u8 = 0x03;
 const POLYNOMIAL: u8 = 0x85;
 const ADDRESS_TABLE: [u8; 11] = [
     0x01, 0x1A, 0x0D, 0x1C, 0x0E, 0x07, 0x19, 0x16, 0x0B, 0x1F, 0x15,
@@ -13,18 +24,30 @@ pub struct ControllerPak {
 
 impl Default for ControllerPak {
     fn default() -> Self {
-        Self {
-            data: vec![0; PAK_BYTES],
+        let mut data = vec![0; PAK_BYTES];
+        let id = id_block();
+        for offset in ID_BLOCKS {
+            data[offset..offset + BLOCK].copy_from_slice(&id);
         }
+        for page in INODE_PAGES {
+            let inodes = &mut data[page * PAGE..(page + 1) * PAGE];
+            for entry in FIRST_FILE_PAGE..PAGES {
+                inodes[entry * 2 + 1] = FREE_PAGE;
+            }
+            inodes[INODE_CHECKSUM] = inodes[FIRST_FILE_PAGE * 2..]
+                .iter()
+                .fold(0, |sum: u8, &byte| sum.wrapping_add(byte));
+        }
+        Self { data }
     }
 }
 
 impl ControllerPak {
     pub fn with_data(bytes: &[u8]) -> Self {
-        let mut pak = Self::default();
+        let mut data = vec![0; PAK_BYTES];
         let count = bytes.len().min(PAK_BYTES);
-        pak.data[..count].copy_from_slice(&bytes[..count]);
-        pak
+        data[..count].copy_from_slice(&bytes[..count]);
+        Self { data }
     }
 
     pub fn data(&self) -> &[u8] {
@@ -44,6 +67,22 @@ impl ControllerPak {
             target.copy_from_slice(block);
         }
     }
+}
+
+fn id_block() -> [u8; BLOCK] {
+    let mut id = [0; BLOCK];
+    id[DEVICE_ID] = 1;
+    id[BANK_SIZE] = 1;
+    let sum = id[..ID_CHECKSUM]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .fold(0, |sum: u16, &word| {
+            sum.wrapping_add(u16::from_be_bytes(word))
+        });
+    id[ID_CHECKSUM..ID_CHECKSUM + 2].copy_from_slice(&sum.to_be_bytes());
+    id[ID_CHECKSUM + 2..].copy_from_slice(&ID_CHECKSUM_BASE.wrapping_sub(sum).to_be_bytes());
+    id
 }
 
 pub(crate) fn address(high: u8, low: u8) -> Option<usize> {
@@ -71,6 +110,27 @@ pub(crate) fn crc(bytes: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comes_formatted_like_a_blank_pak() {
+        let pak = ControllerPak::default();
+        let data = pak.data();
+        let mut id = [0; 32];
+        id[0x19..].copy_from_slice(&[0x01, 0x01, 0x00, 0x01, 0x01, 0xFE, 0xF1]);
+        let mut inodes = [0; 256];
+        inodes[1] = 0x71;
+        for entry in 5..128 {
+            inodes[entry * 2 + 1] = 0x03;
+        }
+
+        for offset in [0x20, 0x60, 0x80, 0xC0] {
+            assert_eq!(data[offset..offset + 32], id, "{offset:#X}");
+        }
+        assert!(data[..0x20].iter().all(|&byte| byte == 0));
+        assert_eq!(data[0x100..0x200], inodes);
+        assert_eq!(data[0x200..0x300], inodes);
+        assert!(data[0x300..].iter().all(|&byte| byte == 0));
+    }
 
     #[test]
     fn computes_the_data_crc() {

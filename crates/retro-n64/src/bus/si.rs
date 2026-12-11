@@ -6,23 +6,33 @@ const PIF_WRITE: usize = 4;
 const STATUS: usize = 6;
 
 const DRAM_MASK: u32 = 0x00FF_FFFF;
+const STATUS_DMA_BUSY: u32 = 1;
 const STATUS_INTERRUPT: u32 = 1 << 12;
+const WRITE_CYCLES: u64 = 4065 * 3 / 2;
+pub(super) const DIRECT_WRITE_CYCLES: u64 = 2150 * 3 / 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Si {
     registers: [u32; 16],
     interrupt: bool,
+    remaining: u64,
 }
 
 impl Bus {
     pub(super) fn read_si(&self, index: usize) -> u32 {
         match index {
             STATUS => {
-                if self.si.interrupt {
+                let interrupt = if self.si.interrupt {
                     STATUS_INTERRUPT
                 } else {
                     0
-                }
+                };
+                let busy = if self.si.remaining > 0 {
+                    STATUS_DMA_BUSY
+                } else {
+                    0
+                };
+                interrupt | busy
             }
             _ => self.si.registers[index],
         }
@@ -32,13 +42,14 @@ impl Bus {
         match index {
             DRAM_ADDR => self.si.registers[DRAM_ADDR] = value & DRAM_MASK,
             PIF_READ => {
+                let cycles = self.pif.joybus_cycles();
                 self.pif.execute(self.save.as_mut());
                 let dram = self.si.registers[DRAM_ADDR] as usize;
                 for (offset, byte) in self.pif.ram.iter().enumerate() {
                     self.rdram.store(dram + offset, [*byte]);
                 }
                 self.touch(dram, RAM_SIZE);
-                self.si_complete();
+                self.si_start(cycles);
             }
             PIF_WRITE => {
                 let dram = self.si.registers[DRAM_ADDR] as usize;
@@ -46,7 +57,7 @@ impl Bus {
                     *byte = self.rdram.load(dram + offset).map_or(0, |[byte]| byte);
                 }
                 self.pif.written(0, RAM_SIZE);
-                self.si_complete();
+                self.si_start(WRITE_CYCLES);
             }
             STATUS => {
                 self.si.interrupt = false;
@@ -56,14 +67,34 @@ impl Bus {
         }
     }
 
-    pub(super) fn si_complete(&mut self) {
-        self.si.interrupt = true;
-        self.mi.raise(mi::SI);
+    pub(super) fn si_start(&mut self, cycles: u64) {
+        self.sync();
+        self.si.remaining = cycles;
+        self.next_event = self.next_event.min(cycles);
+    }
+
+    pub(super) fn si_tick(&mut self, cycles: u64) {
+        if self.si.remaining == 0 {
+            return;
+        }
+        self.si.remaining = self.si.remaining.saturating_sub(cycles);
+        if self.si.remaining == 0 {
+            self.si.interrupt = true;
+            self.mi.raise(mi::SI);
+        }
+    }
+
+    pub(super) fn si_cycles_to_completion(&self) -> u64 {
+        match self.si.remaining {
+            0 => u64::MAX,
+            remaining => remaining,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::DIRECT_WRITE_CYCLES;
     use crate::{
         Controller, RamSize,
         bus::{Bus, Interface, tests::test_rom},
@@ -115,6 +146,12 @@ mod tests {
 
         bus.write_u32(SI + 0x04, PIF_RAM);
 
+        assert_eq!(bus.read_u32(SI + 0x18), 1);
+        bus.tick(31_049);
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+
+        bus.tick(1);
+
         assert_eq!(bus.read_u32(SI + 0x18), 1 << 12);
         assert_eq!(bus.register(Interface::Mi, 2), 1 << 1);
 
@@ -129,6 +166,7 @@ mod tests {
         let mut bus = bus();
 
         bus.write_u32(PIF_RAM + 0x3C, 0x08);
+        bus.tick(DIRECT_WRITE_CYCLES);
 
         assert_eq!(bus.read_u32(PIF_RAM + 0x3C), 0);
         assert_eq!(bus.read_u32(SI + 0x18), 1 << 12);

@@ -19,6 +19,10 @@ use tlb::Tlb;
 use crate::{Bus, physical_address};
 
 const STACK_POINTER: usize = 29;
+const IPL3_ADDRESS: usize = 11;
+const TV_TYPE: usize = 20;
+const CIC_SEED: usize = 22;
+const IPL3_ENTRY: u32 = 0xA400_0040;
 const BOOT_STACK: u64 = 0xFFFF_FFFF_A400_1FF0;
 const VECTOR_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const BOOTSTRAP_VECTOR_BASE: u64 = 0xFFFF_FFFF_BFC0_0200;
@@ -86,6 +90,20 @@ impl Cpu {
             tlb: Tlb::default(),
             fpu: fpu::Registers::default(),
         }
+    }
+
+    pub fn resume(entry: u32, count: u32) -> Self {
+        let mut cpu = Self::boot(entry);
+        cpu.cop0.write(cop0::COUNT, u64::from(count));
+        cpu
+    }
+
+    pub fn ipl3(tv_type: u32, seed: u8) -> Self {
+        let mut cpu = Self::boot(IPL3_ENTRY);
+        cpu.gpr[IPL3_ADDRESS] = cpu.pc;
+        cpu.gpr[TV_TYPE] = u64::from(tv_type);
+        cpu.gpr[CIC_SEED] = u64::from(seed);
+        cpu
     }
 
     pub fn pc(&self) -> u64 {

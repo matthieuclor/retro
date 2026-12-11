@@ -1,16 +1,24 @@
+use std::collections::VecDeque;
+
 use super::{Bus, mi};
 
 const START: usize = 0;
 const END: usize = 1;
 const CURRENT: usize = 2;
 const STATUS: usize = 3;
+const CLOCK: usize = 4;
 
 const ADDRESS_MASK: u32 = 0x00FF_FFF8;
 const DMEM_MASK: u32 = 0xFF8;
 const XBUS: u32 = 1;
 const FREEZE: u32 = 1 << 1;
 const FLUSH: u32 = 1 << 2;
+const GCLK: u32 = 1 << 3;
+const PIPE_BUSY: u32 = 1 << 5;
+const COMMAND_BUSY: u32 = 1 << 6;
 const BUFFER_READY: u32 = 1 << 7;
+const CLEAR_CLOCK: u32 = 1 << 9;
+const COUNTER_MASK: u64 = 0x00FF_FFFF;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dp {
@@ -18,6 +26,9 @@ pub struct Dp {
     end: u32,
     current: u32,
     status: u32,
+    cleared: u64,
+    busy_until: u64,
+    interrupts: VecDeque<u64>,
 }
 
 impl Bus {
@@ -26,7 +37,8 @@ impl Bus {
             START => self.dp.start,
             END => self.dp.end,
             CURRENT => self.dp.current,
-            STATUS => self.dp.status | BUFFER_READY,
+            STATUS => self.dp.status | BUFFER_READY | self.busy_status(),
+            CLOCK => self.dp_clock(),
             _ => 0,
         }
     }
@@ -52,14 +64,67 @@ impl Bus {
                         _ => status,
                     };
                 }
+                let thawed = self.dp.status & !status & FREEZE != 0;
                 self.dp.status = status;
+                if value & CLEAR_CLOCK != 0 {
+                    self.dp.cleared = self.now();
+                }
+                if thawed {
+                    self.run_commands();
+                }
             }
             _ => {}
         }
     }
 
+    pub(super) fn dp_tick(&mut self) {
+        while self
+            .dp
+            .interrupts
+            .front()
+            .is_some_and(|&at| at <= self.elapsed)
+        {
+            self.dp.interrupts.pop_front();
+            self.mi.raise(mi::DP);
+        }
+    }
+
+    pub(super) fn dp_cycles_to_completion(&self) -> u64 {
+        self.dp
+            .interrupts
+            .front()
+            .map_or(u64::MAX, |&at| at - self.elapsed)
+    }
+
+    fn busy_status(&self) -> u32 {
+        if self.dp.busy_until > self.now() {
+            GCLK | PIPE_BUSY | COMMAND_BUSY
+        } else {
+            0
+        }
+    }
+
+    fn occupy(&mut self, clocks: u64) {
+        self.dp.busy_until = self.dp.busy_until.max(self.now()) + clocks * 3 / 2;
+    }
+
+    fn finish(&mut self) {
+        self.sync();
+        if self.dp.busy_until <= self.elapsed {
+            self.mi.raise(mi::DP);
+            return;
+        }
+        self.dp.interrupts.push_back(self.dp.busy_until);
+        self.next_event = self.next_event.min(self.dp_cycles_to_completion());
+    }
+
+    fn dp_clock(&self) -> u32 {
+        let elapsed = self.now() - self.dp.cleared;
+        ((elapsed * 2 / 3) & COUNTER_MASK) as u32
+    }
+
     fn run_commands(&mut self) {
-        while self.dp.current < self.dp.end {
+        while self.dp.current < self.dp.end && self.dp.status & FREEZE == 0 {
             let address = self.dp.current;
             let word = if self.dp.status & XBUS != 0 {
                 let offset = (address & DMEM_MASK) as usize;
@@ -75,8 +140,9 @@ impl Bus {
                 for range in effects.writes.iter().flatten() {
                     self.touch(range.start, range.len());
                 }
+                self.occupy(effects.clocks);
                 if effects.sync {
-                    self.mi.raise(mi::DP);
+                    self.finish();
                 }
             }
             match &mut self.rdp {
@@ -129,7 +195,17 @@ mod tests {
         bus.write_u32(DP + 4, 0x1000 + 48);
 
         assert_eq!(bus.read_u64(0), 0xAABB_CCDD_AABB_CCDD);
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+        assert_eq!(
+            bus.read_u32(DP + 12),
+            GCLK | PIPE_BUSY | COMMAND_BUSY | BUFFER_READY
+        );
+        assert_eq!(bus.cycles_to_next_event(), 27);
+
+        bus.tick(27);
+
         assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+        assert_eq!(bus.read_u32(DP + 12), BUFFER_READY);
         assert_eq!(
             (0..3)
                 .map(|index| bus.read_u32(DP + index * 4))
@@ -147,6 +223,7 @@ mod tests {
 
         bus.write_u32(DP, 0x8000_1000);
         bus.write_u32(DP + 4, 0x1000 + 48);
+        bus.tick(27);
 
         assert_eq!(bus.read_u64(0), 0xAABB_CCDD_AABB_CCDD);
         assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
@@ -162,6 +239,7 @@ mod tests {
 
         bus.write_u32(DP, 0x1000);
         bus.write_u32(DP + 4, 0x1000 + 40);
+        bus.tick(24);
 
         assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
     }
@@ -174,9 +252,62 @@ mod tests {
 
         bus.write_u32(DP, 0x100);
         bus.write_u32(DP + 4, 0x100 + 48);
+        bus.tick(27);
 
         assert_eq!(bus.read_u32(0), 0xAABB_CCDD);
         assert_eq!(bus.read_u32(DP + 12), XBUS | BUFFER_READY);
+    }
+
+    #[test]
+    fn raises_each_full_sync_once_the_work_before_it_is_done() {
+        let mut bus = bus();
+        load(&mut bus, 0x1000);
+        bus.write_u64(0x1000 + 48, COMMANDS[4]);
+        bus.write_u64(0x1000 + 56, COMMANDS[5]);
+
+        bus.write_u32(DP, 0x1000);
+        bus.write_u32(DP + 4, 0x1000 + 64);
+        bus.tick(27);
+        bus.write_u32(0x0430_0000, 1 << 11);
+
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+        assert_eq!(bus.cycles_to_next_event(), 27);
+
+        bus.tick(27);
+
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+    }
+
+    #[test]
+    fn raises_a_full_sync_without_prior_work_at_once() {
+        let mut bus = bus();
+        bus.write_u64(0x1000, COMMANDS[5]);
+
+        bus.write_u32(DP, 0x1000);
+        bus.write_u32(DP + 4, 0x1000 + 8);
+
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+    }
+
+    #[test]
+    fn holds_commands_while_frozen_and_runs_them_once_thawed() {
+        let mut bus = bus();
+        bus.write_u64(0x1000, COMMANDS[5]);
+        bus.write_u32(DP + 12, 8);
+
+        bus.write_u32(DP, 0x1000);
+        bus.write_u32(DP + 4, 0x1000 + 8);
+
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+        assert_eq!(bus.read_u32(DP + 8), 0x1000);
+
+        bus.write_u32(DP + 12, 32);
+        assert_eq!(bus.register(Interface::Mi, 2), 0);
+
+        bus.write_u32(DP + 12, 4);
+
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+        assert_eq!(bus.read_u32(DP + 8), 0x1008);
     }
 
     #[test]
@@ -190,6 +321,20 @@ mod tests {
     }
 
     #[test]
+    fn counts_rcp_cycles_in_24_bits_until_cleared() {
+        let mut bus = bus();
+
+        bus.tick(300);
+        assert_eq!(bus.read_u32(DP + 16), 200);
+
+        bus.write_u32(DP + 12, CLEAR_CLOCK);
+        assert_eq!(bus.read_u32(DP + 16), 0);
+
+        bus.tick(0x180_0003);
+        assert_eq!(bus.read_u32(DP + 16), 2);
+    }
+
+    #[test]
     fn toggles_status_bits_in_pairs() {
         let mut bus = bus();
 
@@ -199,7 +344,7 @@ mod tests {
         bus.write_u32(DP + 12, 0b01_01_11);
         assert_eq!(bus.read_u32(DP + 12), 0b001 | BUFFER_READY);
 
-        bus.write_u32(DP + 16, 1);
-        assert_eq!(bus.read_u32(DP + 16), 0);
+        bus.write_u32(DP + 20, 1);
+        assert_eq!(bus.read_u32(DP + 20), 0);
     }
 }

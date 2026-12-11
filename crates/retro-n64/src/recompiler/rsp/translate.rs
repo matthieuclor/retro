@@ -390,7 +390,7 @@ impl<'a> Translator<'a> {
         self.ops(&[Op::End]);
         for index in 0..block.plain {
             let pc = advance(block.pc, index);
-            if decode(self.word(pc)).op == Rsp::Mfc0 {
+            if decode(self.word(pc)).holds_the_lead() {
                 self.lead_stop(pc, index as u32);
             }
             self.instruction(pc);
