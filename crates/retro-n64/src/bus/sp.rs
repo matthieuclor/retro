@@ -166,19 +166,34 @@ impl Bus {
         let mut memory = self.sp.pending_mem_addr & OFFSET_MASK;
         let mut dram = self.sp.pending_dram_addr;
         for _ in 0..rows {
-            for offset in 0..length {
+            let mut offset = 0;
+            while offset < length {
                 let local = ((memory + offset) & OFFSET_MASK) as usize;
-                let ram = (dram + offset) as usize;
+                let count = ((length - offset) as usize).min(OFFSET_MASK as usize + 1 - local);
+                let ram = (dram + offset) as usize..(dram + offset) as usize + count;
                 let sp_memory = if bank == 0 {
                     &mut *self.dmem
                 } else {
                     &mut self.imem
                 };
+                let local = &mut sp_memory[local..local + count];
                 if to_sp {
-                    sp_memory[local] = self.rdram.load(ram).map_or(0, |[byte]| byte);
+                    match self.rdram.view(ram.clone()) {
+                        Some(source) => local.copy_from_slice(source),
+                        None => {
+                            for (index, byte) in local.iter_mut().enumerate() {
+                                *byte = self.rdram.load(ram.start + index).map_or(0, |[byte]| byte);
+                            }
+                        }
+                    }
+                } else if let Some(target) = self.rdram.view_mut(ram.clone()) {
+                    target.copy_from_slice(local);
                 } else {
-                    self.rdram.store(ram, [sp_memory[local]]);
+                    for (index, &byte) in local.iter().enumerate() {
+                        self.rdram.store(ram.start + index, [byte]);
+                    }
                 }
+                offset += count as u32;
             }
             if !to_sp {
                 self.touch(dram as usize, length as usize);
@@ -303,6 +318,27 @@ mod tests {
         bus.write_u32(SP + 8, 7);
 
         assert_eq!(bus.read_u32(0x0400_0000), 0);
+    }
+
+    #[test]
+    fn copies_the_installed_part_of_a_transfer_crossing_the_end_of_rdram() {
+        let mut bus = bus();
+        bus.write_u32(0x003F_FFFC, 0x1234_5678);
+        bus.write_u32(0x0400_0000, 0xAAAA_AAAA);
+        bus.write_u32(0x0400_0004, 0xBBBB_BBBB);
+
+        bus.write_u32(SP, 0);
+        bus.write_u32(SP + 4, 0x003F_FFF8);
+        bus.write_u32(SP + 0x0C, 15);
+        assert_eq!(bus.read_u32(0x003F_FFFC), 0xBBBB_BBBB);
+
+        bus.write_u32(0x003F_FFFC, 0x1234_5678);
+        bus.write_u32(SP, 0);
+        bus.write_u32(SP + 4, 0x003F_FFF8);
+        bus.write_u32(SP + 8, 15);
+
+        assert_eq!(bus.read_u32(0x0400_0004), 0x1234_5678);
+        assert_eq!(bus.read_u32(0x0400_0008), 0);
     }
 
     #[test]
