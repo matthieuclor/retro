@@ -21,6 +21,7 @@ const NO_PAGE: u32 = 0;
 const EMPTY: u32 = 0;
 const REJECTED: u32 = u32::MAX;
 const RSP_CHUNK: u64 = 4096;
+const LIMIT: u64 = i32::MAX as u64;
 const BUDGET_MASK: u64 = 0xFFFF_FFFF;
 const PC_SHIFT: u32 = 32;
 const NEXT_SHIFT: u32 = 48;
@@ -146,7 +147,7 @@ impl Recompiler {
             let Some(slot) = self.lookup(cpu, bus) else {
                 break;
             };
-            let limit = u32::try_from(budget - progress.used).unwrap_or(u32::MAX);
+            let limit = (budget - progress.used).min(LIMIT) as u32;
             if u32::from(self.lengths[slot]) > limit {
                 progress.starved = true;
                 break;
@@ -167,7 +168,7 @@ impl Recompiler {
             if remaining == limit {
                 break;
             }
-            progress.used += u64::from(limit - remaining);
+            progress.used += u64::from(limit.wrapping_sub(remaining));
         }
         progress
     }

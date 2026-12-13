@@ -3,8 +3,10 @@ use crate::{
     Instruction,
     bus::CODE_PAGE_SHIFT,
     cpu::{
-        DELAY_SLOT_OFFSET, FCSR_OFFSET, FLOAT_STATUS, FLOAT_USABLE, FPR_OFFSET, FULL_FLOAT,
-        GPR_OFFSET, HI_OFFSET, LO_OFFSET, NEXT_PC_OFFSET, PC_OFFSET, STATUS_OFFSET,
+        DATA_CACHE_OFFSET, DATA_MISS, DELAY_SLOT_OFFSET, DIRTY, FCSR_OFFSET, FLOAT_STATUS,
+        FLOAT_USABLE, FPR_OFFSET, FULL_FLOAT, GPR_OFFSET, HI_OFFSET, INSTRUCTION_CACHE_OFFSET,
+        INSTRUCTION_LINE, INSTRUCTION_MISS, LO_OFFSET, NEXT_PC_OFFSET, PC_OFFSET, STATUS_OFFSET,
+        UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT, UNCACHED_WORD, UNCACHED_WRITE, VALID, WRITEBACK,
     },
     rdram::PAGE_SHIFT,
 };
@@ -36,6 +38,10 @@ const SEGMENT_MASK: u32 = 0xC000_0000;
 const DIRECT_MASK: u32 = 0x1FFF_FFFF;
 const LOW_BYTES: i32 = 0x00FF_00FF;
 const HIGH_BYTES: i32 = 0xFF00_FF00_u32 as i32;
+const SEGMENT_BITS: i32 = 0xE000_0000_u32 as i32;
+const INSTRUCTION_INDEX_MASK: u64 = 0x1FF;
+const DATA_SLOT_MASK: i32 = 0x7FC;
+const DATA_LINE_MASK: i32 = !0xF;
 
 pub const ENTRY_BITS: u32 = 8;
 
@@ -290,12 +296,16 @@ struct Translator {
     target: u32,
     next: u32,
     settled: u32,
+    slot: u32,
+    tag: u32,
+    line: u32,
 }
 
 impl Translator {
     fn new(ram_size: u32, float: Option<bool>) -> Self {
         let mut function = Function::default();
-        let [left32, right32, swap, condition] = [0; 4].map(|_| function.local(Value::I32));
+        let [left32, right32, swap, condition, slot, tag, line] =
+            [0; 7].map(|_| function.local(Value::I32));
         let [left64, right64, result, target, next, settled] =
             [0; 6].map(|_| function.local(Value::I64));
         Self {
@@ -319,6 +329,9 @@ impl Translator {
             target,
             next,
             settled,
+            slot,
+            tag,
+            line,
         }
     }
 
@@ -377,11 +390,12 @@ impl Translator {
         self.ops(&[
             Op::LocalGet(BUDGET),
             Op::I32Const(block.length() as i32),
-            Op::I32LtU,
+            Op::I32LtS,
             Op::If,
         ]);
         self.exit(Exit::at(block.pc, 0));
         self.ops(&[Op::End]);
+        self.fetch(block);
         for index in 0..block.plain {
             let here = block.pc.wrapping_add(4 * index as u64);
             self.plain(Instruction(region.word(here)), Exit::at(here, index as u32))?;
@@ -395,6 +409,35 @@ impl Translator {
             None => self.transition(Pc::Fixed(branch_pc), block.plain as u32, true),
         }
         Some(())
+    }
+
+    fn fetch(&mut self, block: &Block) {
+        let length = block.length() as u64;
+        if block.pc as u32 & SEGMENT_BITS as u32 == UNCACHED_SEGMENT {
+            self.spend((UNCACHED_WORD * length) as u32);
+            return;
+        }
+        let line = u64::from(INSTRUCTION_LINE);
+        let first = block.pc / line;
+        let last = (block.pc + 4 * length - 1) / line;
+        for index in first..=last {
+            let address = (index * line) as u32;
+            let offset = INSTRUCTION_CACHE_OFFSET + 4 * (index & INSTRUCTION_INDEX_MASK) as u32;
+            let tag = (address & DIRECT_MASK | VALID) as i32;
+            self.ops(&[
+                Op::LocalGet(CPU),
+                Op::I32Load(offset),
+                Op::I32Const(tag),
+                Op::I32Ne,
+                Op::If,
+            ]);
+            self.spend(INSTRUCTION_MISS as u32).ops(&[
+                Op::LocalGet(CPU),
+                Op::I32Const(tag),
+                Op::I32Store(offset),
+                Op::End,
+            ]);
+        }
     }
 
     fn epilogue(&mut self) {
@@ -703,7 +746,6 @@ impl Translator {
             0x28 => self.store_memory(i, 1, bail),
             0x29 => self.store_memory(i, 2, bail),
             0x2B => self.store_memory(i, 4, bail),
-            0x2F => {}
             0x31 => self.load_float(i, false, bail)?,
             0x35 => self.load_float(i, true, bail)?,
             0x37 => self.load(i, 8, bail, &[Op::I64Load(0)]),
@@ -1168,12 +1210,79 @@ impl Translator {
             ]);
             self.bail_if(bail);
         }
+        self.access(size, store);
         self.ops(&[
             Op::LocalGet(RDRAM),
             Op::LocalGet(narrow),
             Op::I32Add,
             Op::LocalSet(narrow),
         ]);
+    }
+
+    fn access(&mut self, size: u32, store: bool) {
+        let (wide, narrow) = (self.left64, self.left32);
+        let (slot, tag, line) = (self.slot, self.tag, self.line);
+        let uncached = match (store, size) {
+            (true, _) => UNCACHED_WRITE,
+            (false, 8) => UNCACHED_DOUBLEWORD,
+            (false, _) => UNCACHED_WORD,
+        };
+        let dirty = if store { DIRTY as i32 } else { 0 };
+        self.ops(&[
+            Op::LocalGet(wide),
+            Op::I32WrapI64,
+            Op::I32Const(SEGMENT_BITS),
+            Op::I32And,
+            Op::I32Const(UNCACHED_SEGMENT as i32),
+            Op::I32Eq,
+            Op::If,
+        ]);
+        self.spend(uncached as u32).ops(&[
+            Op::Else,
+            Op::LocalGet(CPU),
+            Op::LocalGet(narrow),
+            Op::I32Const(2),
+            Op::I32ShrU,
+            Op::I32Const(DATA_SLOT_MASK),
+            Op::I32And,
+            Op::I32Add,
+            Op::LocalTee(slot),
+            Op::I32Load(DATA_CACHE_OFFSET),
+            Op::LocalTee(tag),
+            Op::I32Const(DIRTY as i32),
+            Op::I32Or,
+            Op::LocalGet(narrow),
+            Op::I32Const(DATA_LINE_MASK),
+            Op::I32And,
+            Op::I32Const((VALID | DIRTY) as i32),
+            Op::I32Or,
+            Op::LocalTee(line),
+            Op::I32Ne,
+            Op::If,
+            Op::LocalGet(BUDGET),
+            Op::I32Const((DATA_MISS + WRITEBACK) as i32),
+            Op::I32Const(DATA_MISS as i32),
+            Op::LocalGet(tag),
+            Op::I32Const(DIRTY as i32),
+            Op::I32And,
+            Op::Select,
+            Op::I32Sub,
+            Op::LocalSet(BUDGET),
+            Op::LocalGet(slot),
+            Op::LocalGet(line),
+            Op::I32Const(!(DIRTY as i32) | dirty),
+            Op::I32And,
+            Op::I32Store(DATA_CACHE_OFFSET),
+            Op::End,
+        ]);
+        if store {
+            self.ops(&[
+                Op::LocalGet(slot),
+                Op::LocalGet(line),
+                Op::I32Store(DATA_CACHE_OFFSET),
+            ]);
+        }
+        self.ops(&[Op::End]);
     }
 
     fn load(&mut self, i: Instruction, size: u32, bail: Exit, read: &[Op]) {

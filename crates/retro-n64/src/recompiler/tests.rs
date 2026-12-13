@@ -11,7 +11,7 @@ use crate::{
     cpu::tests::IMAGE_SIZE, rdp::Effects,
 };
 
-const CPU_BASE: usize = 0x100;
+const CPU_BASE: usize = 0x8000;
 const CODE_BASE: usize = 0x1000;
 const DIRECTORY_BASE: usize = 0x4000;
 const FUNCTIONS_BASE: usize = 0x1_0000;
@@ -485,6 +485,22 @@ fn multiplies_and_divides_like_the_interpreter() {
     program.extend(idle(end + 3));
 
     compare(&program, 20_000);
+}
+
+#[test]
+fn charges_uncached_fetches_like_the_interpreter() {
+    let mut program = vec![immediate(0x0D, 1, 0, 40)];
+    program.extend(load_address(2, 0xA000_0400 + 4 * 5));
+    program.extend([special(0x08, 0, 2, 0), NOP]);
+    let start = program.len();
+    program.extend([immediate(0x09, 3, 3, 2), immediate(0x09, 1, 1, -1)]);
+    let end = program.len();
+    program.extend([branch(0x05, 1, 0, end, start), NOP]);
+    program.extend(idle(end + 2));
+
+    let (console, _) = compare(&program, 20_000);
+
+    assert_eq!(console.cpu().gpr(3), 80);
 }
 
 #[test]

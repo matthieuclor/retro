@@ -50,7 +50,16 @@ impl Cpu {
         }
         put(&mut image, FCSR_OFFSET, &control.to_le_bytes());
         image[DELAY_SLOT_OFFSET as usize] = u8::from(self.delay_slot);
+        put(&mut image, INSTRUCTION_CACHE_OFFSET, &self.caches.raw());
         image
+    }
+
+    pub(crate) fn warm(&mut self, address: u32, length: usize) {
+        for index in 0..length as u32 {
+            let address = address + 4 * index;
+            self.caches
+                .fetch(sign_extend_word(u64::from(address)), address & 0x1FFF_FFFF);
+        }
     }
 
     pub(crate) fn restore(&mut self, image: &[u8]) {
@@ -63,6 +72,9 @@ impl Cpu {
             [HI_OFFSET, LO_OFFSET, PC_OFFSET, NEXT_PC_OFFSET].map(word);
         self.cop0.set(STATUS, word(STATUS_OFFSET));
         self.delay_slot = image[DELAY_SLOT_OFFSET as usize] != 0;
+        let caches = INSTRUCTION_CACHE_OFFSET as usize;
+        self.caches
+            .set_raw(&image[caches..caches + 8 * cache::LINES]);
     }
 }
 
@@ -149,10 +161,9 @@ impl Machine {
         for (index, word) in program.iter().enumerate() {
             bus.write_u32(0x1000 + index as u32 * 4, *word);
         }
-        Self {
-            cpu: Cpu::boot(PROGRAM),
-            bus,
-        }
+        let mut cpu = Cpu::boot(PROGRAM);
+        cpu.warm(PROGRAM, program.len());
+        Self { cpu, bus }
     }
 
     pub(super) fn with(mut self, registers: &[(usize, u64)]) -> Self {

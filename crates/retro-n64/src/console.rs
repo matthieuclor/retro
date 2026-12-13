@@ -77,16 +77,19 @@ impl Console {
 
     #[inline]
     pub fn step(&mut self) {
-        self.step_cpu();
-        self.rsp_cycle();
+        let cycles = self.step_cpu();
+        for _ in 0..cycles {
+            self.rsp_cycle();
+        }
     }
 
     #[inline]
-    fn step_cpu(&mut self) {
+    fn step_cpu(&mut self) -> u64 {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
-        self.cpu.step(&mut self.bus);
-        self.bus.tick(CYCLES_PER_INSTRUCTION);
-        self.cycles += CYCLES_PER_INSTRUCTION;
+        let cycles = CYCLES_PER_INSTRUCTION + self.cpu.step(&mut self.bus);
+        self.bus.tick(cycles);
+        self.cycles += cycles;
+        cycles
     }
 
     #[inline]
@@ -326,6 +329,7 @@ pub(crate) mod tests {
             .unwrap()
             .copy_from_slice(&bytes[0x1000..0x10_1000]);
         console.cpu = Cpu::boot(0x8000_0400);
+        console.cpu.warm(0x8000_0400, program.len());
         console
     }
 

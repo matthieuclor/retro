@@ -104,7 +104,7 @@ impl Cpu {
             0x2C => self.store_left(bus, i, 8),
             0x2D => self.store_right(bus, i, 8),
             0x2E => self.store_right(bus, i, 4),
-            0x2F => Ok(()),
+            0x2F => self.cache_operation(i),
             0x30 => {
                 let address = self.data_address(i, 4, false)?;
                 self.link_load(address);
@@ -405,13 +405,23 @@ impl Cpu {
     }
 
     pub(super) fn data_address(
-        &self,
+        &mut self,
         i: Instruction,
         size: u64,
         store: bool,
     ) -> Result<u32, Fault> {
         let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
-        self.physical(address, size, store)
+        let physical = self.physical(address, size, store)?;
+        self.stall += self.caches.access(address, physical, size, store);
+        Ok(physical)
+    }
+
+    fn cache_operation(&mut self, i: Instruction) -> Result<(), Fault> {
+        let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
+        if let Ok(physical) = self.physical(address, 1, false) {
+            self.stall += self.caches.operate(i.rt() as u32, address, physical);
+        }
+        Ok(())
     }
 
     fn link_load(&mut self, address: u32) {
@@ -451,7 +461,7 @@ impl Cpu {
     }
 
     fn unaligned(
-        &self,
+        &mut self,
         bus: &Bus,
         i: Instruction,
         size: u64,
@@ -460,6 +470,7 @@ impl Cpu {
         let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
         let offset = address % size;
         let aligned = self.physical(address - offset, size, store)?;
+        self.stall += self.caches.access(address - offset, aligned, size, store);
         let memory = if size == 4 {
             u64::from(bus.read_u32(aligned))
         } else {

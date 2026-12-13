@@ -153,7 +153,7 @@ impl Cop0 {
 
     pub fn advance(&mut self, ticks: u64) {
         self.ticks += ticks;
-        if self.ticks == self.timer {
+        if self.ticks >= self.timer {
             self.registers[CAUSE] |= CAUSE_TIMER;
             self.schedule_timer();
         }

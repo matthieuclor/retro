@@ -367,6 +367,7 @@ impl Bus {
                 let word = self.register(interface, index).to_be_bytes();
                 copy(&word, address as usize % 4)
             }
+            Target::OpenBus => open_bus(address),
             Target::Register(..) | Target::RdramRegisters | Target::Unmapped => [0; N],
         }
     }
@@ -408,7 +409,7 @@ impl Bus {
                 paste(&mut word, address as usize % 4, &bytes[..N.min(4)]);
                 self.pi.latch(address, u32::from_be_bytes(word));
             }
-            Target::RdramRegisters | Target::Unmapped => {}
+            Target::OpenBus | Target::RdramRegisters | Target::Unmapped => {}
         }
     }
 }
@@ -435,6 +436,14 @@ impl Bus {
             }
         }
     }
+}
+
+fn open_bus<const N: usize>(address: u32) -> [u8; N] {
+    std::array::from_fn(|index| {
+        let byte = address.wrapping_add(index as u32);
+        let low = byte & 0xFFFC;
+        (low << 16 | low).to_be_bytes()[(byte & 3) as usize]
+    })
 }
 
 fn copy<const N: usize>(memory: &[u8], offset: usize) -> [u8; N] {
@@ -564,6 +573,17 @@ pub(crate) mod tests {
         assert_eq!(bus.read_u32(0x1000_0000), 0x8037_1240);
         assert_eq!(bus.read_u32(0x1000_1000), original);
         assert_eq!(bus.read_u32(0x1100_0000), 0);
+    }
+
+    #[test]
+    fn answers_open_bus_reads_with_the_low_address_half() {
+        let mut bus = bus();
+        bus.write_u32(0x0500_0508, 0xFFFF_FFFF);
+
+        assert_eq!(bus.read_u32(0x0500_0508), 0x0508_0508);
+        assert_eq!(bus.read_u16(0x0600_1236), 0x1234);
+        assert_eq!(bus.read_u8(0x07FF_FFFF), 0xFC);
+        assert_eq!(bus.read_u32(0x04FF_FFFC), 0);
     }
 
     #[test]

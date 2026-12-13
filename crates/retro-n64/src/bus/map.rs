@@ -20,6 +20,7 @@ pub enum Target {
     CartridgeSave(usize),
     CartridgeRom(usize),
     PifRam(usize),
+    OpenBus,
     Unmapped,
 }
 
@@ -42,6 +43,7 @@ pub fn decode(address: u32) -> Target {
         0x0460_0000..=0x046F_FFFF => register(Interface::Pi, address, 0x40),
         0x0470_0000..=0x047F_FFFF => register(Interface::Ri, address, 0x20),
         0x0480_0000..=0x048F_FFFF => register(Interface::Si, address, 0x40),
+        0x0500_0000..=0x07FF_FFFF => Target::OpenBus,
         0x0800_0000..=0x0FFF_FFFF => Target::CartridgeSave((address - 0x0800_0000) as usize),
         0x1000_0000..=0x1FBF_FFFF => Target::CartridgeRom((address - 0x1000_0000) as usize),
         0x1FC0_07C0..=0x1FC0_07FF => Target::PifRam((address - 0x1FC0_07C0) as usize),
@@ -97,7 +99,9 @@ mod tests {
             (0x0490_0000, Target::Unmapped),
             (0x0800_0000, Target::CartridgeSave(0)),
             (0x0FFF_FFFF, Target::CartridgeSave(0x07FF_FFFF)),
-            (0x0700_0000, Target::Unmapped),
+            (0x0500_0508, Target::OpenBus),
+            (0x07FF_FFFF, Target::OpenBus),
+            (0x04FF_FFFF, Target::Unmapped),
             (0x1FC0_0000, Target::Unmapped),
             (0x8000_0000, Target::Unmapped),
         ] {

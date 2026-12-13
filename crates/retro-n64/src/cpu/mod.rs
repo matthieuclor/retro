@@ -1,3 +1,4 @@
+mod cache;
 mod cop0;
 mod exception;
 mod execute;
@@ -10,6 +11,7 @@ use std::{mem::offset_of, ops::Range};
 pub use exception::Exception;
 pub use instruction::Instruction;
 
+use cache::Caches;
 use cop0::{
     BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, Cop0, ENTRY_HI, EPC, STATUS, STATUS_BEV,
     STATUS_EXL,
@@ -52,6 +54,13 @@ pub(crate) const STATUS_OFFSET: u32 =
     (offset_of!(Cpu, cop0) + cop0::REGISTERS_OFFSET + 8 * STATUS) as u32;
 pub(crate) const FPR_OFFSET: u32 = (offset_of!(Cpu, fpu) + fpu::VALUES_OFFSET) as u32;
 pub(crate) const FCSR_OFFSET: u32 = (offset_of!(Cpu, fpu) + fpu::CONTROL_OFFSET) as u32;
+pub(crate) const INSTRUCTION_CACHE_OFFSET: u32 =
+    (offset_of!(Cpu, caches) + cache::INSTRUCTION_BYTES) as u32;
+pub(crate) const DATA_CACHE_OFFSET: u32 = (offset_of!(Cpu, caches) + cache::DATA_BYTES) as u32;
+pub(crate) use cache::{
+    DATA_MISS, DIRTY, INSTRUCTION_LINE, INSTRUCTION_MISS, UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT,
+    UNCACHED_WORD, UNCACHED_WRITE, VALID, WRITEBACK,
+};
 pub(crate) const FLOAT_STATUS: u64 = cop0::STATUS_COP1 | cop0::STATUS_FULL_FLOAT;
 pub(crate) const FULL_FLOAT: u64 = cop0::STATUS_FULL_FLOAT;
 pub(crate) const FLOAT_USABLE: u64 = cop0::STATUS_COP1;
@@ -70,6 +79,8 @@ pub struct Cpu {
     cop0: Cop0,
     tlb: Tlb,
     fpu: fpu::Registers,
+    caches: Caches,
+    stall: u64,
 }
 
 impl Cpu {
@@ -89,6 +100,8 @@ impl Cpu {
             cop0: Cop0::boot(),
             tlb: Tlb::default(),
             fpu: fpu::Registers::default(),
+            caches: Caches::default(),
+            stall: 0,
         }
     }
 
@@ -124,7 +137,14 @@ impl Cpu {
         self.cop0.set(CAUSE, cause);
     }
 
-    pub fn step(&mut self, bus: &mut Bus) {
+    pub fn step(&mut self, bus: &mut Bus) -> u64 {
+        self.stall = 0;
+        self.execute_step(bus);
+        self.cop0.advance(self.stall);
+        self.stall
+    }
+
+    fn execute_step(&mut self, bus: &mut Bus) {
         let pc = self.pc;
         let in_delay_slot = self.delay_slot;
         self.delay_slot = false;
@@ -195,8 +215,9 @@ impl Cpu {
         self.cop0.advance(cycles);
     }
 
-    fn fetch(&self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {
+    fn fetch(&mut self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {
         let address = self.physical(pc, 4, false)?;
+        self.stall += self.caches.fetch(pc, address);
         Ok(Instruction(bus.read_u32(address)))
     }
 
