@@ -91,6 +91,7 @@ impl Flash {
                     target.copy_from_slice(&self.buffer);
                 }
                 self.status = READY | PROGRAM_OK;
+                self.mode = Mode::Status;
             }
             LOAD_PAGE => {
                 self.buffer = [ERASED; PAGE];
@@ -143,7 +144,8 @@ mod tests {
         flash.command(&mut data, 0xA500_0001);
 
         assert_eq!(&data[0x80..0x86], &[1, 2, 3, 4, ERASED, ERASED]);
-        assert_eq!(flash.status, READY | PROGRAM_OK);
+        assert_eq!(flash.mode, Mode::Status);
+        assert_eq!(flash.read(&data, 0x83), READY | PROGRAM_OK);
 
         flash.command(&mut data, 0xA500_FFFF);
         assert_eq!(data.len(), FLASH_BYTES);
