@@ -43,6 +43,83 @@ The roadmap for the N64:
 
 Emulators are written from public hardware documentation, such as [n64brew](https://n64brew.dev) for the N64, and from the ideas of existing emulators. Their code is never copied or translated line by line: we learn how the hardware works, then write our own implementation shaped for the web.
 
+## How it works
+
+From the ROM file to the pixels and sound in the browser, for the Nintendo 64:
+
+```mermaid
+flowchart TB
+    rom[/"ROM file<br/>.z64 · .n64 · .v64"/]
+
+    subgraph load["1 · Load"]
+        parse["Rom::parse<br/>byte order, header,<br/>CIC seed, save chip"]
+        boot{"IPL3<br/>encrypted?"}
+        ipl3["Run the cartridge IPL3<br/>from SP DMEM"]
+        resume["Copy the game code and<br/>leave the IPL3 traces"]
+    end
+
+    subgraph chips["2 · Emulated console (retro-n64)"]
+        cpu["VR4300 CPU<br/>interpreter + recompiler<br/>to WebAssembly"]
+        rdram[("RDRAM<br/>8 MB")]
+        rsp["RSP<br/>scalar + vector unit<br/>runs the game microcode"]
+        rdp["RDP<br/>rasterizer, textures,<br/>combiner, blender"]
+        vi["VI<br/>framebuffer scanout"]
+        ai["AI<br/>audio DMA"]
+        pi["PI<br/>cartridge DMA, saves"]
+        si["SI + PIF<br/>joybus"]
+        pads["Controllers<br/>Controller Pak · Rumble Pak"]
+    end
+
+    subgraph web["3 · Browser (retro-web)"]
+        worker["Web Worker<br/>runs one field per tick"]
+        canvas["OffscreenCanvas"]
+        audio["Resampler → ring buffer<br/>→ AudioWorklet"]
+        idb[("IndexedDB<br/>saves and paks")]
+        input["Keyboard · Gamepad<br/>shared memory"]
+    end
+
+    rom --> parse --> boot
+    boot -- no --> ipl3 --> cpu
+    boot -- "yes (CIC 6105)" --> resume --> cpu
+
+    cpu <--> rdram
+    cpu -- "task lists" --> rsp
+    rsp <--> rdram
+    rsp -- "RDP commands" --> rdp
+    rdp -- "pixels" --> rdram
+    rdram --> vi
+    rdram --> ai
+    pi -- "game data" --> rdram
+    cpu <--> si <--> pads
+    rom -. "cartridge bus" .-> pi
+
+    vi -- "frame" --> worker --> canvas
+    ai -- "samples" --> worker --> audio
+    input --> worker --> si
+    pi <-.-> idb
+    pads <-.-> idb
+
+    classDef file fill:#fef3c7,stroke:#d97706,color:#000
+    classDef step fill:#e0e7ff,stroke:#4f46e5,color:#000
+    classDef chip fill:#dcfce7,stroke:#16a34a,color:#000
+    classDef memory fill:#fce7f3,stroke:#db2777,color:#000
+    classDef browser fill:#e0f2fe,stroke:#0284c7,color:#000
+    class rom file
+    class parse,boot,ipl3,resume step
+    class cpu,rsp,rdp,vi,ai,pi,si,pads chip
+    class rdram,idb memory
+    class worker,canvas,audio,input browser
+```
+
+| Step | What happens |
+| --- | --- |
+| Load | The ROM is normalized to big endian, its header gives the boot address, the CIC seed and the save chip. The cartridge IPL3 then runs as on the console; CIC 6105 games, whose IPL3 is encrypted with PIF code we never ship, start directly in their code with the memory state the IPL3 would have left. |
+| CPU | The VR4300 executes the game. Hot code is recompiled to WebAssembly modules that the browser compiles to native code; the rest runs in the interpreter. |
+| RSP | The CPU sends task lists (graphics and audio) to the RSP, which runs the game's own microcode to transform vertices and mix sound. |
+| RDP | The RSP feeds commands to the RDP, which draws triangles and rectangles into the framebuffer in RDRAM. It runs on its own thread. |
+| Output | Each field the VI reads the framebuffer and the AI plays a sound buffer; the worker draws the frame on the canvas and pushes the samples to the AudioWorklet, whose buffer level paces the emulation. |
+| Input and saves | Buttons reach the PIF through the SI joybus. Saves and the Controller Pak are kept per game in IndexedDB; the Rumble Pak drives the gamepad vibration. |
+
 ## Crates
 
 All crates are prefixed with `retro-`:
