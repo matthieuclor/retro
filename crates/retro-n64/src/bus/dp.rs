@@ -17,8 +17,7 @@ const GCLK: u32 = 1 << 3;
 const PIPE_BUSY: u32 = 1 << 5;
 const COMMAND_BUSY: u32 = 1 << 6;
 const BUFFER_READY: u32 = 1 << 7;
-const CLEAR_CLOCK: u32 = 1 << 9;
-const COUNTER_MASK: u64 = 0x00FF_FFFF;
+const SATURATED_CLOCK: u32 = 0x00FF_FFFF;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dp {
@@ -26,7 +25,6 @@ pub struct Dp {
     end: u32,
     current: u32,
     status: u32,
-    cleared: u64,
     busy_until: u64,
     interrupts: VecDeque<u64>,
 }
@@ -38,7 +36,7 @@ impl Bus {
             END => self.dp.end,
             CURRENT => self.dp.current,
             STATUS => self.dp.status | BUFFER_READY | self.busy_status(),
-            CLOCK => self.dp_clock(),
+            CLOCK => SATURATED_CLOCK,
             _ => 0,
         }
     }
@@ -66,9 +64,6 @@ impl Bus {
                 }
                 let thawed = self.dp.status & !status & FREEZE != 0;
                 self.dp.status = status;
-                if value & CLEAR_CLOCK != 0 {
-                    self.dp.cleared = self.now();
-                }
                 if thawed {
                     self.run_commands();
                 }
@@ -116,11 +111,6 @@ impl Bus {
         }
         self.dp.interrupts.push_back(self.dp.busy_until);
         self.next_event = self.next_event.min(self.dp_cycles_to_completion());
-    }
-
-    fn dp_clock(&self) -> u32 {
-        let elapsed = self.now() - self.dp.cleared;
-        ((elapsed * 2 / 3) & COUNTER_MASK) as u32
     }
 
     fn run_commands(&mut self) {
@@ -321,17 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn counts_rcp_cycles_in_24_bits_until_cleared() {
+    fn reports_a_saturated_clock_counter() {
         let mut bus = bus();
 
         bus.tick(300);
-        assert_eq!(bus.read_u32(DP + 16), 200);
+        assert_eq!(bus.read_u32(DP + 16), SATURATED_CLOCK);
 
-        bus.write_u32(DP + 12, CLEAR_CLOCK);
-        assert_eq!(bus.read_u32(DP + 16), 0);
-
-        bus.tick(0x180_0003);
-        assert_eq!(bus.read_u32(DP + 16), 2);
+        bus.write_u32(DP + 12, 1 << 9);
+        assert_eq!(bus.read_u32(DP + 16), SATURATED_CLOCK);
     }
 
     #[test]

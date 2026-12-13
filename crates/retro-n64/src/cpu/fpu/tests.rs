@@ -279,6 +279,23 @@ fn compares_values() {
         (0x38, nan, single(2.0), 1 << 23, false, 0),
         (0x38, nan, single(2.0), 1 << 11, false, 15),
         (0x30, signaling, single(2.0), 1 << 23, true, 15),
+        (
+            0x32,
+            u64::from(0x801E_FE04_u32),
+            single(0.0),
+            1 << 11,
+            false,
+            0,
+        ),
+        (
+            0x3C,
+            u64::from(0x801E_FE04_u32),
+            single(0.0),
+            1 << 11,
+            true,
+            0,
+        ),
+        (0x32, u64::from(0x8000_0000_u32), single(0.0), 0, true, 0),
     ] {
         let machine = calculate(operation(SINGLE, funct), a, b, control);
 

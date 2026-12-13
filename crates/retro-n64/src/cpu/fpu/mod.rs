@@ -4,8 +4,8 @@ mod registers;
 pub use registers::{CONTROL_OFFSET, Registers, VALUES_OFFSET};
 
 use float::{
-    Float, Outcome, UNIMPLEMENTED, add, check, compare_values, convert, divide, exact,
-    from_integer, multiply, square_root, to_integer,
+    Float, Outcome, UNIMPLEMENTED, add, compare_values, convert, divide, exact, from_integer,
+    multiply, square_root, to_integer,
 };
 
 use super::{
@@ -157,9 +157,10 @@ impl Cpu {
     }
 
     fn compare<F: Float>(&mut self, a: F, b: F, funct: u32) -> Result<(), Fault> {
-        let (result, cause) = match check(&[a, b]) {
-            Ok(()) => compare_values(a, b, funct & 0xF),
-            Err(cause) => (false, cause),
+        let (result, cause) = if a.is_signaling() || b.is_signaling() {
+            (false, UNIMPLEMENTED)
+        } else {
+            compare_values(a, b, funct & 0xF)
         };
         if self.fpu.commit(cause) {
             return Err(Exception::FloatingPoint.into());

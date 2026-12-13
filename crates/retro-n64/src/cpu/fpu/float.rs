@@ -217,7 +217,7 @@ fn finite<F: Float>(values: &[F]) -> bool {
         .all(|value| !value.is_nan() && !value.is_infinite())
 }
 
-pub fn check<F: Float>(values: &[F]) -> Result<(), u32> {
+fn check<F: Float>(values: &[F]) -> Result<(), u32> {
     if values
         .iter()
         .any(|value| value.is_subnormal() || value.is_signaling())
