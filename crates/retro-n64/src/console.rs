@@ -125,7 +125,7 @@ impl Console {
     fn run_compiled(&mut self, recompiler: &mut Recompiler, limit: u64, resume: &mut u64) -> bool {
         self.cpu.set_rcp_interrupt(self.bus.interrupt_pending());
         if !self.bus.rsp_halted() {
-            return self.lead(recompiler, limit);
+            return self.bus.dma_horizon() == u64::MAX && self.lead(recompiler, limit);
         }
         let used = self.run_recompiled(recompiler, limit - self.cycles, resume);
         self.rsp_phase = self.phase_after(used);
@@ -185,8 +185,7 @@ impl Console {
             }
             self.step_cpu();
             if self.cpu.spinning() {
-                let idle = self.idle_budget(horizon - (self.cycles - start));
-                self.skip(idle);
+                break;
             }
         }
         let used = self.cycles - start;
@@ -197,6 +196,9 @@ impl Console {
             self.rsp.run(&mut self.bus, needed);
         }
         self.bus.dmem_mut().settle();
+        for _ in led..needed {
+            self.rsp.step(&mut self.bus);
+        }
         self.rsp_phase = self.phase_after(used);
         used > 0
     }

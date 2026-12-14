@@ -73,7 +73,7 @@ pub struct Recompiler {
     stopped: Option<u64>,
     mapping: Vec<bool>,
     functions: Vec<u32>,
-    lengths: Vec<u8>,
+    weights: Vec<u32>,
     hits: Vec<u8>,
     free: Vec<u32>,
     rsp: rsp::Code,
@@ -89,7 +89,7 @@ impl Recompiler {
             stopped: None,
             mapping: Vec::new(),
             functions: vec![EMPTY; PAGE_ENTRIES],
-            lengths: vec![0; PAGE_ENTRIES],
+            weights: vec![0; PAGE_ENTRIES],
             hits: vec![0; PAGE_ENTRIES],
             free: Vec::new(),
             rsp: rsp::Code::default(),
@@ -167,7 +167,7 @@ impl Recompiler {
                 break;
             };
             let limit = (budget - progress.used).min(LIMIT) as u32;
-            if u32::from(self.lengths[slot]) > limit {
+            if self.weights[slot] > limit {
                 progress.starved = true;
                 break;
             }
@@ -260,10 +260,10 @@ impl Recompiler {
                     self.rejected = Some(pc);
                     return None;
                 };
-                for (index, &(block, length)) in entries.iter().enumerate() {
+                for (index, &(block, weight)) in entries.iter().enumerate() {
                     let slot = self.entry(page, segment, block as u32);
                     self.functions[slot] = (function << ENTRY_BITS) | index as u32;
-                    self.lengths[slot] = length;
+                    self.weights[slot] = weight;
                 }
                 Some(entry)
             }
@@ -284,7 +284,7 @@ impl Recompiler {
             let offset = 4 * self.functions.len() as u32;
             self.functions
                 .resize(self.functions.len() + PAGE_ENTRIES, EMPTY);
-            self.lengths.resize(self.lengths.len() + PAGE_ENTRIES, 0);
+            self.weights.resize(self.weights.len() + PAGE_ENTRIES, 0);
             self.hits.resize(self.hits.len() + PAGE_ENTRIES, 0);
             offset
         })

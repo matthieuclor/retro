@@ -241,6 +241,16 @@ impl<'a> Region<'a> {
         self.page[((pc - self.base) / 4) as usize]
     }
 
+    fn weight(&self, block: &Block) -> u32 {
+        let length = block.length() as u64;
+        let fetch = if block.pc as u32 & SEGMENT_BITS as u32 == UNCACHED_SEGMENT {
+            UNCACHED_WORD * length
+        } else {
+            0
+        };
+        (length + fetch) as u32
+    }
+
     fn floating(&self) -> bool {
         self.blocks.iter().any(|block| {
             (0..block.length() as u64).any(|index| floating(self.word(block.pc + 4 * index)))
@@ -250,7 +260,7 @@ impl<'a> Region<'a> {
 
 pub struct Translation {
     pub module: Vec<u8>,
-    pub entries: Vec<(u64, u8)>,
+    pub entries: Vec<(u64, u32)>,
 }
 
 pub struct Origin {
@@ -290,7 +300,7 @@ pub fn translate(
         entries: region
             .blocks
             .iter()
-            .map(|block| (block.pc, block.length() as u8))
+            .map(|block| (block.pc, region.weight(block)))
             .collect(),
     })
 }
@@ -390,13 +400,16 @@ struct Translator {
     slot: u32,
     tag: u32,
     line: u32,
+    remaining: u32,
+    length: i32,
+    merged: Option<(u32, Exit)>,
 }
 
 impl Translator {
     fn new(ram_size: u32, float: Option<bool>) -> Self {
         let mut function = Function::default();
-        let [left32, right32, swap, condition, slot, tag, line] =
-            [0; 7].map(|_| function.local(Value::I32));
+        let [left32, right32, swap, condition, slot, tag, line, remaining] =
+            [0; 8].map(|_| function.local(Value::I32));
         let [left64, right64, result, target, next, settled] =
             [0; 6].map(|_| function.local(Value::I64));
         Self {
@@ -426,6 +439,9 @@ impl Translator {
             slot,
             tag,
             line,
+            remaining,
+            length: 0,
+            merged: None,
         }
     }
 
@@ -483,20 +499,27 @@ impl Translator {
     fn block(&mut self, region: &Region<'_>, block: &Block) -> Option<()> {
         self.ops(&[
             Op::LocalGet(BUDGET),
-            Op::I32Const(block.length() as i32),
+            Op::I32Const(region.weight(block) as i32),
             Op::I32LtS,
             Op::If,
         ]);
         self.exit(Exit::at(block.pc, 0));
         self.ops(&[Op::End]);
-        self.fetch(block);
+        self.length = region.weight(block) as i32;
         for index in 0..block.plain {
             let here = block.pc.wrapping_add(4 * index as u64);
-            self.plain(Instruction(region.word(here)), Exit::at(here, index as u32))?;
+            let exit = Exit::at(here, index as u32);
+            self.fetch(here, index == 0, exit);
+            self.plain(Instruction(region.word(here)), exit)?;
         }
         let branch_pc = block.pc.wrapping_add(4 * block.plain as u64);
         match block.jump {
             Some(jump) => {
+                self.fetch(
+                    branch_pc,
+                    block.plain == 0,
+                    Exit::at(branch_pc, block.plain as u32),
+                );
                 let slot = region.word(branch_pc.wrapping_add(4));
                 self.jump(jump, branch_pc, slot, block.plain as u32);
             }
@@ -505,33 +528,46 @@ impl Translator {
         Some(())
     }
 
-    fn fetch(&mut self, block: &Block) {
-        let length = block.length() as u64;
-        if block.pc as u32 & SEGMENT_BITS as u32 == UNCACHED_SEGMENT {
-            self.spend((UNCACHED_WORD * length) as u32);
+    fn fetch(&mut self, pc: u64, first: bool, exit: Exit) {
+        if pc as u32 & SEGMENT_BITS as u32 == UNCACHED_SEGMENT {
+            self.spend(UNCACHED_WORD as u32);
             return;
         }
         let line = u64::from(INSTRUCTION_LINE);
-        let first = block.pc / line;
-        let last = (block.pc + 4 * length - 1) / line;
-        for index in first..=last {
-            let address = ((index * line) as u32).wrapping_add(self.offset);
-            let offset = INSTRUCTION_CACHE_OFFSET + 4 * (index & INSTRUCTION_INDEX_MASK) as u32;
-            let tag = (address & DIRECT_MASK | VALID) as i32;
-            self.ops(&[
-                Op::LocalGet(CPU),
-                Op::I32Load(offset),
-                Op::I32Const(tag),
-                Op::I32Ne,
-                Op::If,
-            ]);
-            self.spend(INSTRUCTION_MISS as u32).ops(&[
-                Op::LocalGet(CPU),
-                Op::I32Const(tag),
-                Op::I32Store(offset),
-                Op::End,
-            ]);
+        if !first && !pc.is_multiple_of(line) {
+            return;
         }
+        let address = ((pc & !(line - 1)) as u32).wrapping_add(self.offset);
+        let offset = INSTRUCTION_CACHE_OFFSET + 4 * ((pc / line) & INSTRUCTION_INDEX_MASK) as u32;
+        let tag = (address & DIRECT_MASK | VALID) as i32;
+        self.ops(&[
+            Op::LocalGet(CPU),
+            Op::I32Load(offset),
+            Op::I32Const(tag),
+            Op::I32Ne,
+            Op::If,
+            Op::LocalGet(BUDGET),
+            Op::I32Const(INSTRUCTION_MISS as i32),
+            Op::I32Sub,
+        ]);
+        self.affordable(exit);
+        self.ops(&[
+            Op::LocalGet(CPU),
+            Op::I32Const(tag),
+            Op::I32Store(offset),
+            Op::End,
+        ]);
+    }
+
+    fn affordable(&mut self, exit: Exit) {
+        let remaining = self.remaining;
+        self.ops(&[
+            Op::LocalTee(remaining),
+            Op::I32Const(self.length),
+            Op::I32LtS,
+        ]);
+        self.bail_if(exit);
+        self.ops(&[Op::LocalGet(remaining), Op::LocalSet(BUDGET)]);
     }
 
     fn epilogue(&mut self) {
@@ -697,6 +733,12 @@ impl Translator {
     }
 
     fn bail_if(&mut self, exit: Exit) {
+        if let Some((depth, merged)) = self.merged
+            && merged == exit
+        {
+            self.ops(&[Op::BrIf(self.function.depth() - depth)]);
+            return;
+        }
         self.ops(&[Op::If]);
         self.exit(exit);
         self.ops(&[Op::End]);
@@ -732,6 +774,7 @@ impl Translator {
             delay: true,
             executed: executed + 1,
         };
+        self.fetch(pc.wrapping_add(4), false, delay);
         if self.plain(Instruction(slot), delay).is_none() {
             self.exit(delay);
             return;
@@ -1257,6 +1300,8 @@ impl Translator {
     fn address(&mut self, i: Instruction, size: u32, store: bool, bail: Exit) {
         let mask = SEGMENT_MASK | (DIRECT_MASK & !self.ram_mask) | (size - 1);
         let (wide, narrow) = (self.left64, self.left32);
+        self.ops(&[Op::Block, Op::Block]);
+        self.merged = Some((self.function.depth(), bail));
         self.get(i.rs()).ops(&[
             Op::I64Const(i.signed_immediate() as i64),
             Op::I64Add,
@@ -1322,7 +1367,11 @@ impl Translator {
             ]);
             self.bail_if(bail);
         }
-        self.access(size, store);
+        self.access(size, store, bail);
+        self.merged = None;
+        self.ops(&[Op::Br(1), Op::End]);
+        self.exit(bail);
+        self.ops(&[Op::End]);
         self.ops(&[
             Op::LocalGet(RDRAM),
             Op::LocalGet(narrow),
@@ -1331,7 +1380,7 @@ impl Translator {
         ]);
     }
 
-    fn access(&mut self, size: u32, store: bool) {
+    fn access(&mut self, size: u32, store: bool, bail: Exit) {
         let (wide, narrow) = (self.left64, self.left32);
         let (slot, tag, line) = (self.slot, self.tag, self.line);
         let uncached = match (store, size) {
@@ -1348,11 +1397,16 @@ impl Translator {
             Op::I32Const(UNCACHED_SEGMENT as i32),
             Op::I32Eq,
             Op::If,
+            Op::LocalGet(BUDGET),
+            Op::I32Const(uncached as i32),
+            Op::I32Sub,
         ]);
-        self.spend(uncached as u32).ops(&[
+        self.affordable(bail);
+        self.ops(&[
             Op::Else,
             Op::LocalGet(CPU),
-            Op::LocalGet(narrow),
+            Op::LocalGet(wide),
+            Op::I32WrapI64,
             Op::I32Const(2),
             Op::I32ShrU,
             Op::I32Const(DATA_SLOT_MASK),
@@ -1379,7 +1433,9 @@ impl Translator {
             Op::I32And,
             Op::Select,
             Op::I32Sub,
-            Op::LocalSet(BUDGET),
+        ]);
+        self.affordable(bail);
+        self.ops(&[
             Op::LocalGet(slot),
             Op::LocalGet(line),
             Op::I32Const(!(DIRTY as i32) | dirty),

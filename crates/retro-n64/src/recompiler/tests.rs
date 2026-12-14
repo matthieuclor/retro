@@ -934,6 +934,24 @@ fn leads_the_rsp_while_compiled_code_runs() {
 }
 
 #[test]
+fn catches_the_rsp_up_after_a_slow_instruction() {
+    let mut program = start_rsp().to_vec();
+    program.extend(load_address(9, 0xA000_2000));
+    program.extend([
+        immediate(0x09, 20, 20, 1),
+        immediate(0x23, 8, 9, 0),
+        immediate(0x0A, 6, 20, 400),
+        branch(0x05, 6, 0, 9, 6),
+        NOP,
+    ]);
+    program.extend(idle(11));
+
+    let (_, counters) = compare_with_microcode(&program, &microcode_loop(0x4003_2000), 20_000);
+
+    assert!(counters.rsp_calls.get() > 0);
+}
+
+#[test]
 fn rewinds_the_rsp_when_the_cpu_reaches_it() {
     let mut program = start_rsp().to_vec();
     program.extend(load_address(9, 0xA400_0000));
