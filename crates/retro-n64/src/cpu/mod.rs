@@ -233,8 +233,18 @@ impl Cpu {
 
     fn fetch(&mut self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {
         let address = self.physical(pc, 4, false)?;
+        self.remember(pc, address, false);
         self.stall += self.caches.fetch(pc, address);
         Ok(Instruction(bus.read_u32(address)))
+    }
+
+    fn remember(&mut self, address: u64, physical: u32, store: bool) -> bool {
+        let mapped = physical_address(address as u32).is_none();
+        if mapped && self.pages.lookup(address as u32, store).is_none() {
+            let writable = store || self.tlb.writable(address, self.cop0.read(ENTRY_HI));
+            self.pages.fill(address as u32, physical, writable);
+        }
+        mapped
     }
 
     fn raise(&mut self, fault: Fault, pc: u64, delay: bool) {
@@ -286,10 +296,13 @@ impl Cpu {
         }
         match physical_address(address as u32) {
             Some(physical) => Ok(physical),
-            None => self
-                .tlb
-                .translate(address, self.cop0.read(ENTRY_HI), store)
-                .map_err(fault),
+            None => match self.pages.lookup(address as u32, store) {
+                Some(physical) => Ok(physical),
+                None => self
+                    .tlb
+                    .translate(address, self.cop0.read(ENTRY_HI), store)
+                    .map_err(fault),
+            },
         }
     }
 }

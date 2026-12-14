@@ -136,6 +136,13 @@ impl Pages {
         self.entries = [[0; 2]; PAGE_SLOTS];
     }
 
+    pub fn lookup(&self, address: u32, store: bool) -> Option<u32> {
+        let [tag, frame] = self.entries[(address >> PAGE_SHIFT) as usize % PAGE_SLOTS];
+        let writable = !store || frame & PAGE_WRITABLE != 0;
+        (tag == address & PAGE_FRAME | PAGE_VALID && writable)
+            .then_some(frame & PAGE_FRAME | address & !PAGE_FRAME)
+    }
+
     pub fn fill(&mut self, address: u32, physical: u32, writable: bool) {
         self.entries[(address >> PAGE_SHIFT) as usize % PAGE_SLOTS] = [
             address & PAGE_FRAME | PAGE_VALID,
@@ -274,5 +281,17 @@ mod tests {
         assert_eq!(tlb.probe(0x0000_2000 | 3), Some(5));
         assert_eq!(tlb.probe(0x0000_2000 | 4), Some(9));
         assert_eq!(tlb.probe(0x0000_4000 | 3), None);
+    }
+
+    #[test]
+    fn remembers_translated_pages_and_their_write_permission() {
+        let mut pages = Pages::default();
+        pages.fill(0x0040_1234, 0x0020_1234, false);
+        pages.fill(0x0080_2000, 0x0030_2000, true);
+
+        assert_eq!(pages.lookup(0x0040_1FFC, false), Some(0x0020_1FFC));
+        assert_eq!(pages.lookup(0x0040_1FFC, true), None);
+        assert_eq!(pages.lookup(0x0080_2010, true), Some(0x0030_2010));
+        assert_eq!(pages.lookup(0x0044_1234, false), None);
     }
 }

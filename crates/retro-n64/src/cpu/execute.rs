@@ -7,7 +7,7 @@ use super::{
     sign_extend_word,
     tlb::Entry,
 };
-use crate::{Bus, physical_address};
+use crate::Bus;
 
 const LINK: usize = 31;
 const WORD_MASK: u64 = 0xFFFF_FFFF;
@@ -423,9 +423,7 @@ impl Cpu {
     ) -> Result<u32, Fault> {
         let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
         let physical = self.physical(address, size, store)?;
-        if physical_address(address as u32).is_none() {
-            let writable = store || self.tlb.writable(address, self.cop0.read(ENTRY_HI));
-            self.pages.fill(address as u32, physical, writable);
+        if self.remember(address, physical, store) {
             self.mapped_access = true;
         }
         self.stall += self.caches.access(address, physical, size, store);
