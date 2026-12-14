@@ -71,6 +71,23 @@ fn word_swap(t: i32) -> u32 {
     if t & 1 != 0 { 2 } else { 0 }
 }
 
+#[inline(always)]
+fn decoded(positions: [(i32, i32); 4], decode: impl Fn(i32, i32) -> Rgba) -> [Rgba; 4] {
+    positions.map(|(s, t)| decode(s, t))
+}
+
+fn byte_address(tile: &Tile, s: i32, t: i32) -> u32 {
+    (base(tile, t) << 3).wrapping_add(s as u32) ^ byte_swap(t)
+}
+
+fn nibble_address(tile: &Tile, s: i32, t: i32) -> u32 {
+    ((base(tile, t) << 4).wrapping_add(s as u32) >> 1) ^ byte_swap(t)
+}
+
+fn word_address(tile: &Tile, s: i32, t: i32) -> u32 {
+    (base(tile, t) << 2).wrapping_add(s as u32) ^ word_swap(t)
+}
+
 pub fn color_index(tile: &Tile, short: u32, nibble: u32) -> u32 {
     let (low_shift, high) = if tile.size == 0 {
         ((nibble ^ 3) << 2, tile.palette)
@@ -101,43 +118,41 @@ impl Tmem {
         if s & 1 != 0 { byte & 0xF } else { byte >> 4 }
     }
 
+    pub fn quad(&self, tile: &Tile, s: [i32; 2], t: [i32; 2]) -> [Rgba; 4] {
+        let positions = [(s[0], t[0]), (s[1], t[0]), (s[0], t[1]), (s[1], t[1])];
+        match (tile.format, tile.size) {
+            (RGBA | 4, 0) => decoded(positions, |s, t| self.intensity4(tile, s, t)),
+            (RGBA | COLOR_INDEX | 4, 1) => decoded(positions, |s, t| self.intensity8(tile, s, t)),
+            (RGBA, 2) => decoded(positions, |s, t| self.rgba16(tile, s, t)),
+            (RGBA, 3) => decoded(positions, |s, t| self.rgba32(tile, s, t)),
+            (COLOR_INDEX, 0) => decoded(positions, |s, t| self.color_index4(tile, s, t)),
+            (INTENSITY_ALPHA, 0) => decoded(positions, |s, t| self.intensity_alpha4(tile, s, t)),
+            (INTENSITY_ALPHA, 1) => decoded(positions, |s, t| self.intensity_alpha8(tile, s, t)),
+            (INTENSITY_ALPHA, 2) => decoded(positions, |s, t| self.intensity_alpha16(tile, s, t)),
+            _ => decoded(positions, |s, t| self.pair(tile, s, t)),
+        }
+    }
+
     pub fn texel(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
         self.texel_with_chroma(tile, s, t, 0)
     }
 
     #[inline(always)]
     pub fn texel_with_chroma(&self, tile: &Tile, s: i32, t: i32, chroma: i32) -> Rgba {
-        let base = base(tile, t);
-        let s32 = s as u32;
-        let byte_address = (base << 3).wrapping_add(s32) ^ byte_swap(t);
-        let nibble_address = (((base << 4).wrapping_add(s32)) >> 1) ^ byte_swap(t);
-        let word_address = (base << 2).wrapping_add(s32) ^ word_swap(t);
         match (tile.format, tile.size) {
-            (RGBA | 4, 0) => {
-                let value = self.nibble(nibble_address & 0xFFF, s) as i32;
-                [value * 0x11; 4]
-            }
-            (RGBA | COLOR_INDEX | 4, 1) => [self.byte(byte_address & 0xFFF) as i32; 4],
-            (RGBA, 2) => rgba16(self.word(word_address & 0x7FF)),
-            (RGBA, 3) => {
-                let index = word_address & 0x3FF;
-                let (high, low) = (self.word(index), self.word(index | UPPER as u32));
-                [
-                    (high >> 8) as i32,
-                    (high & 0xFF) as i32,
-                    (low >> 8) as i32,
-                    (low & 0xFF) as i32,
-                ]
-            }
+            (RGBA | 4, 0) => self.intensity4(tile, s, t),
+            (RGBA | COLOR_INDEX | 4, 1) => self.intensity8(tile, s, t),
+            (RGBA, 2) => self.rgba16(tile, s, t),
+            (RGBA, 3) => self.rgba32(tile, s, t),
             (YUV, 0 | 1) => {
-                let mut value = self.byte(byte_address & 0x7FF) as i32;
+                let mut value = self.byte(byte_address(tile, s, t) & 0x7FF) as i32;
                 if tile.size == 0 {
                     value = (value & 0xF0) | (value >> 4);
                 }
                 [value - 0x80, value - 0x80, value, value]
             }
             (YUV, _) => {
-                let raw = (base << 3).wrapping_add(s32);
+                let raw = (base(tile, t) << 3).wrapping_add(s as u32);
                 let shifted = raw.wrapping_add(chroma as u32);
                 let chroma = self.word(((shifted >> 1) ^ word_swap(t)) & 0x3FF);
                 let (u, v) = ((chroma >> 8) as i32 - 0x80, (chroma & 0xFF) as i32 - 0x80);
@@ -151,44 +166,89 @@ impl Tmem {
                     [u, v, high, (high & 0xF) | (y & 0xF0) as i32]
                 }
             }
-            (COLOR_INDEX, 0) => {
-                let value = self.nibble(nibble_address & 0xFFF, s);
-                [((tile.palette << 4) as u8 as u32 | value) as i32; 4]
-            }
-            (INTENSITY_ALPHA, 0) => {
-                let value = self.nibble(nibble_address & 0xFFF, s);
-                let intensity = value & 0xE;
-                let intensity = ((intensity << 4) | (intensity << 1) | (intensity >> 2)) as i32;
-                [
-                    intensity,
-                    intensity,
-                    intensity,
-                    if value & 1 != 0 { 0xFF } else { 0 },
-                ]
-            }
-            (INTENSITY_ALPHA, 1) => {
-                let value = self.byte(byte_address & 0xFFF);
-                let intensity = ((value & 0xF0) | (value >> 4)) as i32;
-                let alpha = (value & 0xF) as i32 * 0x11;
-                [intensity, intensity, intensity, alpha]
-            }
-            (INTENSITY_ALPHA, 2) => ia16(self.word(word_address & 0x7FF)),
-            _ => pair(self.word(word_address & 0x7FF)),
+            (COLOR_INDEX, 0) => self.color_index4(tile, s, t),
+            (INTENSITY_ALPHA, 0) => self.intensity_alpha4(tile, s, t),
+            (INTENSITY_ALPHA, 1) => self.intensity_alpha8(tile, s, t),
+            (INTENSITY_ALPHA, 2) => self.intensity_alpha16(tile, s, t),
+            _ => self.pair(tile, s, t),
         }
     }
 
-    pub fn palette_index(&self, tile: &Tile, s: i32, t: i32) -> u32 {
-        let base = base(tile, t);
-        let s32 = s as u32;
-        let byte_address = ((base << 3).wrapping_add(s32) ^ byte_swap(t)) & 0x7FF;
+    #[inline(always)]
+    fn intensity4(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        let value = self.nibble(nibble_address(tile, s, t) & 0xFFF, s) as i32;
+        [value * 0x11; 4]
+    }
+
+    #[inline(always)]
+    fn intensity8(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        [self.byte(byte_address(tile, s, t) & 0xFFF) as i32; 4]
+    }
+
+    #[inline(always)]
+    fn rgba16(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        rgba16(self.word(word_address(tile, s, t) & 0x7FF))
+    }
+
+    #[inline(always)]
+    fn rgba32(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        let index = word_address(tile, s, t) & 0x3FF;
+        let (high, low) = (self.word(index), self.word(index | UPPER as u32));
+        [
+            (high >> 8) as i32,
+            (high & 0xFF) as i32,
+            (low >> 8) as i32,
+            (low & 0xFF) as i32,
+        ]
+    }
+
+    #[inline(always)]
+    fn color_index4(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        let value = self.nibble(nibble_address(tile, s, t) & 0xFFF, s);
+        [((tile.palette << 4) as u8 as u32 | value) as i32; 4]
+    }
+
+    #[inline(always)]
+    fn intensity_alpha4(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        let value = self.nibble(nibble_address(tile, s, t) & 0xFFF, s);
+        let intensity = value & 0xE;
+        let intensity = ((intensity << 4) | (intensity << 1) | (intensity >> 2)) as i32;
+        [
+            intensity,
+            intensity,
+            intensity,
+            if value & 1 != 0 { 0xFF } else { 0 },
+        ]
+    }
+
+    #[inline(always)]
+    fn intensity_alpha8(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        let value = self.byte(byte_address(tile, s, t) & 0xFFF);
+        let intensity = ((value & 0xF0) | (value >> 4)) as i32;
+        let alpha = (value & 0xF) as i32 * 0x11;
+        [intensity, intensity, intensity, alpha]
+    }
+
+    #[inline(always)]
+    fn intensity_alpha16(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        ia16(self.word(word_address(tile, s, t) & 0x7FF))
+    }
+
+    #[inline(always)]
+    fn pair(&self, tile: &Tile, s: i32, t: i32) -> Rgba {
+        pair(self.word(word_address(tile, s, t) & 0x7FF))
+    }
+
+    pub fn palette_indices(&self, tile: &Tile, s: [i32; 2], t: [i32; 2]) -> [u32; 4] {
+        let positions = [(s[0], t[0]), (s[1], t[0]), (s[0], t[1]), (s[1], t[1])];
+        let byte = |s, t| self.byte(byte_address(tile, s, t) & 0x7FF);
         match (tile.format, tile.size) {
-            (YUV, 0) => self.byte(byte_address) >> 4,
-            (YUV, _) | (_, 1) => self.byte(byte_address),
-            (_, 0) => {
-                let address = ((((base << 4).wrapping_add(s32)) >> 1) ^ byte_swap(t)) & 0x7FF;
-                (tile.palette << 4) | self.nibble(address, s)
-            }
-            _ => self.word(((base << 2).wrapping_add(s32) ^ word_swap(t)) & 0x3FF) >> 8,
+            (YUV, 0) => positions.map(|(s, t)| byte(s, t) >> 4),
+            (YUV, _) | (_, 1) => positions.map(|(s, t)| byte(s, t)),
+            (_, 0) => positions.map(|(s, t)| {
+                (tile.palette << 4) | self.nibble(nibble_address(tile, s, t) & 0x7FF, s)
+            }),
+            _ => positions.map(|(s, t)| self.word(word_address(tile, s, t) & 0x3FF) >> 8),
         }
     }
 

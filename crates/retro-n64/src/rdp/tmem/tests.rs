@@ -93,6 +93,23 @@ fn reads_intensity_texels() {
 }
 
 #[test]
+fn reads_quads_like_single_texels() {
+    let mut tmem = Tmem::default();
+    for (index, word) in tmem.words.iter_mut().enumerate() {
+        *word = (index as u16).wrapping_mul(0x9E37) ^ 0x5A5A;
+    }
+    for format in [RGBA, COLOR_INDEX, INTENSITY_ALPHA, 4] {
+        for size in 0..4 {
+            let tile = tile(format, size, 2);
+            let quad = tmem.quad(&tile, [3, 4], [1, 2]);
+            let texels = [(3, 1), (4, 1), (3, 2), (4, 2)].map(|(s, t)| tmem.texel(&tile, s, t));
+
+            assert_eq!(quad, texels, "format {format} size {size}");
+        }
+    }
+}
+
+#[test]
 fn reads_yuv_texels() {
     let tmem = tmem(&[
         (0, 0x90A0),
@@ -124,11 +141,23 @@ fn finds_palette_indices() {
         ..tile(COLOR_INDEX, 0, 1)
     };
 
-    assert_eq!(tmem.palette_index(&tile(YUV, 0, 1), 1, 0), 0xA);
-    assert_eq!(tmem.palette_index(&tile(YUV, 2, 1), 1, 0), 0xAB);
-    assert_eq!(tmem.palette_index(&tile(COLOR_INDEX, 1, 1), 0, 0), 0x12);
-    assert_eq!(tmem.palette_index(&palette, 1, 0), 0x52);
-    assert_eq!(tmem.palette_index(&tile(COLOR_INDEX, 2, 1), 1, 0), 0x34);
+    assert_eq!(
+        tmem.palette_indices(&tile(YUV, 0, 1), [1, 0], [0, 0])[0],
+        0xA
+    );
+    assert_eq!(
+        tmem.palette_indices(&tile(YUV, 2, 1), [1, 0], [0, 0])[0],
+        0xAB
+    );
+    assert_eq!(
+        tmem.palette_indices(&tile(COLOR_INDEX, 1, 1), [0, 0], [0, 0])[0],
+        0x12
+    );
+    assert_eq!(tmem.palette_indices(&palette, [1, 0], [0, 0])[0], 0x52);
+    assert_eq!(
+        tmem.palette_indices(&tile(COLOR_INDEX, 2, 1), [1, 0], [0, 0])[0],
+        0x34
+    );
 }
 
 #[test]

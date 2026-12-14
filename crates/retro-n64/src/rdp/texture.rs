@@ -160,6 +160,9 @@ impl Rdp {
         let yuv = tile.format == YUV;
         let packed = yuv && tile.size < 2;
         let mut texels = [[0; 4]; 4];
+        if !tlut && !yuv {
+            return self.tmem.quad(tile, [s, s + sd], [t, next]);
+        }
         if !tlut {
             for (texel, (column, row)) in texels.iter_mut().zip(positions) {
                 let offset = sd * column;
@@ -175,8 +178,8 @@ impl Rdp {
         } else {
             let step = if yuv { sd * 2 } else { sd };
             let intensity = self.modes.flag(TLUT_INTENSITY);
-            for (bank, (column, row)) in positions.into_iter().enumerate() {
-                let index = self.tmem.palette_index(tile, s + step * column, row);
+            let indices = self.tmem.palette_indices(tile, [s, s + step], [t, next]);
+            for (bank, index) in indices.into_iter().enumerate() {
                 texels[bank] = self.tmem.lookup(index, bank as u32, upper_rg, intensity);
             }
         }
