@@ -546,6 +546,7 @@ fn compiles_code_reached_through_the_tlb() {
         immediate(0x23, 10, 9, 0),
         immediate(0x2B, 3, 11, 0),
         immediate(0x23, 13, 11, 0),
+        immediate(0x2F, 0x19, 11, 0),
         immediate(0x21, 14, 12, 2),
         immediate(0x2B, 3, 12, 0),
         immediate(0x23, 15, 12, 1),
@@ -613,6 +614,73 @@ fn accesses_memory_like_the_interpreter() {
     program.extend(idle(end + 2));
 
     compare(&program, 20_000);
+}
+
+#[test]
+fn operates_the_data_cache_like_the_interpreter() {
+    let mut program = vec![immediate(0x0D, 1, 0, 1000)];
+    program.extend(load_address(10, 0x8000_2000));
+    program.extend(load_address(11, 0xA000_2100));
+    program.extend(load_address(13, 0x0000_1000));
+    let start = program.len();
+    program.extend([
+        immediate(0x2B, 12, 10, 0),
+        immediate(0x2F, 0x19, 10, 0),
+        immediate(0x23, 21, 10, 0),
+        immediate(0x2B, 12, 10, 16),
+        immediate(0x2F, 0x15, 10, 16),
+        immediate(0x2B, 12, 10, 32),
+        immediate(0x2F, 0x01, 10, 32),
+        immediate(0x2F, 0x0D, 10, 48),
+        immediate(0x2F, 0x0D, 10, 48),
+        immediate(0x2F, 0x11, 10, 48),
+        immediate(0x2B, 12, 10, 0x2040),
+        immediate(0x2F, 0x11, 10, 64),
+        immediate(0x2B, 12, 10, 0x2000),
+        immediate(0x2F, 0x0D, 10, 0),
+        immediate(0x2F, 0x09, 11, 0),
+        immediate(0x2F, 0x05, 10, 0),
+        immediate(0x2F, 0x1D, 10, 0),
+        immediate(0x2F, 0x01, 13, 0),
+        immediate(0x23, 20, 10, 16),
+        immediate(0x2F, 0x10, 10, 0),
+        special(0x21, 12, 12, 1),
+        immediate(0x09, 10, 10, 16),
+        immediate(0x09, 1, 1, -1),
+    ]);
+    let end = program.len();
+    program.extend([branch(0x05, 1, 0, end, start), NOP]);
+    program.extend(idle(end + 2));
+
+    let (console, counters) = compare(&program, 40_000);
+
+    assert!(console.cpu().gpr(1) > 0);
+    assert!(counters.calls.get() > 0);
+}
+
+#[test]
+fn moves_the_status_register_like_the_interpreter() {
+    const STATUS: u32 = 12 << 11;
+    let mut program = vec![immediate(0x0D, 1, 0, 24)];
+    let start = program.len();
+    program.extend([
+        0x4014_0000 | STATUS,
+        0x4035_0000 | STATUS,
+        immediate(0x0D, 22, 20, 0x0100),
+        0x4096_0000 | STATUS,
+        0x4017_0000 | STATUS,
+        0x40B5_0000 | STATUS,
+        0x4018_4800,
+        immediate(0x09, 1, 1, -1),
+    ]);
+    let end = program.len();
+    program.extend([branch(0x05, 1, 0, end, start), 0x4094_0000 | STATUS]);
+    program.extend(idle(end + 2));
+
+    let (console, counters) = compare(&program, 40_000);
+
+    assert_eq!(console.cpu().gpr(23), console.cpu().gpr(22));
+    assert!(counters.calls.get() > 0);
 }
 
 fn stop_before_pending_page(access: u32, effects: Effects) -> u64 {

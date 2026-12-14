@@ -580,6 +580,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn spins_on_a_jump_to_itself_only() {
+        let mut spinning = console(&[0x0800_0100, 0]);
+        let mut leaving = console(&[0x0800_0102, 0]);
+
+        spinning.step();
+        leaving.step();
+
+        assert!(spinning.cpu().spinning());
+        assert!(!leaving.cpu().spinning());
+    }
+
+    #[test]
     fn runs_the_rsp_two_steps_every_three_cpu_steps() {
         let mut console = console(&[LOOP, 0]);
         console.bus.write_u32(0x0400_1000, 0x3401_0007);

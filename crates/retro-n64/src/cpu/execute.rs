@@ -18,7 +18,9 @@ impl Cpu {
             0x00 => self.special(i),
             0x01 => self.regimm(i),
             0x02 => {
-                self.jump(self.jump_target(i));
+                let target = self.jump_target(i);
+                self.spinning = target == self.pc.wrapping_sub(4);
+                self.jump(target);
                 Ok(())
             }
             0x03 => {

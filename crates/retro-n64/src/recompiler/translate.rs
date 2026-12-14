@@ -3,12 +3,13 @@ use crate::{
     Instruction,
     bus::CODE_PAGE_SHIFT,
     cpu::{
-        DATA_CACHE_OFFSET, DATA_MISS, DELAY_SLOT_OFFSET, DIRTY, FCSR_OFFSET, FLOAT_STATUS,
-        FLOAT_USABLE, FPR_OFFSET, FULL_FLOAT, GPR_OFFSET, HI_OFFSET, INSTRUCTION_CACHE_OFFSET,
-        INSTRUCTION_LINE, INSTRUCTION_MISS, LO_OFFSET, NEXT_PC_OFFSET, PAGE_FRAME,
-        PAGE_SHIFT as TLB_PAGE_SHIFT, PAGE_SLOTS, PAGE_VALID, PAGE_WRITABLE, PAGES_OFFSET,
-        PC_OFFSET, STATUS_OFFSET, UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT, UNCACHED_WORD,
-        UNCACHED_WRITE, VALID, WRITEBACK,
+        CREATE_DIRTY, DATA_CACHE, DATA_CACHE_OFFSET, DATA_MISS, DELAY_SLOT_OFFSET, DIRTY,
+        FCSR_OFFSET, FILL_OR_WRITEBACK_INVALIDATE, FLOAT_STATUS, FLOAT_USABLE, FPR_OFFSET,
+        FULL_FLOAT, GPR_OFFSET, HI_OFFSET, HIT_INVALIDATE, HIT_WRITEBACK, INDEX_INVALIDATE,
+        INDEX_STORE_TAG, INSTRUCTION_CACHE_OFFSET, INSTRUCTION_LINE, INSTRUCTION_MISS, LO_OFFSET,
+        NEXT_PC_OFFSET, PAGE_FRAME, PAGE_SHIFT as TLB_PAGE_SHIFT, PAGE_SLOTS, PAGE_VALID,
+        PAGE_WRITABLE, PAGES_OFFSET, PC_OFFSET, STATUS_OFFSET, STATUS_REGISTER,
+        UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT, UNCACHED_WORD, UNCACHED_WRITE, VALID, WRITEBACK,
     },
     rdram::PAGE_SHIFT,
 };
@@ -871,6 +872,7 @@ impl Translator {
             0x0F => self.set(rt, |t| {
                 t.ops(&[Op::I64Const(i64::from((immediate as i32) << 16))]);
             }),
+            0x10 => return self.cop0(i, bail),
             0x11 => return self.cop1(i, bail),
             0x18 => self.overflow_double(rt, rs, Operand::Immediate(signed), Op::I64Add, bail),
             0x19 => self.logical(rt, rs, Op::I64Add, signed),
@@ -888,9 +890,162 @@ impl Translator {
             0x37 => self.load(i, 8, bail, &[Op::I64Load(0)]),
             0x39 => self.store_float(i, false, bail)?,
             0x3D => self.store_float(i, true, bail)?,
+            0x2F => return self.cache(i, bail),
             0x3F => self.store_memory(i, 8, bail),
             _ => return None,
         }
+        Some(())
+    }
+
+    fn cop0(&mut self, i: Instruction, bail: Exit) -> Option<()> {
+        let rt = i.rt();
+        match (i.rs(), i.rd()) {
+            (0x00, STATUS_REGISTER) => self.set(rt, |t| {
+                t.ops(&[
+                    Op::LocalGet(CPU),
+                    Op::I64Load(STATUS_OFFSET),
+                    Op::I32WrapI64,
+                    Op::I64ExtendI32S,
+                ]);
+            }),
+            (0x01, STATUS_REGISTER) => self.set(rt, |t| {
+                t.ops(&[Op::LocalGet(CPU), Op::I64Load(STATUS_OFFSET)]);
+            }),
+            (0x04 | 0x05, STATUS_REGISTER) => {
+                let (Pc::Fixed(pc), false) = (bail.pc, bail.delay) else {
+                    return None;
+                };
+                self.ops(&[Op::LocalGet(CPU)]);
+                if i.rs() == 0x04 {
+                    self.get32(rt).ops(&[Op::I64ExtendI32S]);
+                } else {
+                    self.get(rt);
+                }
+                self.ops(&[Op::I64Store(STATUS_OFFSET)]);
+                self.exit(Exit::at(pc.wrapping_add(4), bail.executed + 1));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn cache(&mut self, i: Instruction, bail: Exit) -> Option<()> {
+        let operation = i.rt() as u32;
+        if operation & 3 != DATA_CACHE {
+            return None;
+        }
+        let operation = operation >> 2;
+        let hit_only = matches!(
+            operation,
+            HIT_INVALIDATE | FILL_OR_WRITEBACK_INVALIDATE | HIT_WRITEBACK
+        );
+        let charged = matches!(
+            operation,
+            INDEX_INVALIDATE | CREATE_DIRTY | FILL_OR_WRITEBACK_INVALIDATE | HIT_WRITEBACK
+        );
+        if !hit_only && !charged && operation != INDEX_STORE_TAG {
+            return Some(());
+        }
+        let (wide, narrow) = (self.left64, self.left32);
+        let (slot, tag, line) = (self.slot, self.tag, self.line);
+        self.ops(&[Op::Block, Op::Block]);
+        self.merged = Some((self.function.depth(), bail));
+        self.get(i.rs()).ops(&[
+            Op::I64Const(i.signed_immediate() as i64),
+            Op::I64Add,
+            Op::LocalTee(wide),
+            Op::I32WrapI64,
+            Op::LocalTee(narrow),
+            Op::I64ExtendI32S,
+            Op::LocalGet(wide),
+            Op::I64Ne,
+        ]);
+        self.bail_if(bail);
+        self.ops(&[
+            Op::LocalGet(narrow),
+            Op::I32Const(SEGMENT_MASK as i32),
+            Op::I32And,
+            Op::I32Const(DIRECT as i32),
+            Op::I32Ne,
+        ]);
+        if self.tlb {
+            self.ops(&[
+                Op::If,
+                Op::LocalGet(CPU),
+                Op::LocalGet(narrow),
+                Op::I32Const(0),
+                Op::CallInternal,
+                Op::LocalTee(narrow),
+                Op::I32Const(UNMAPPED),
+                Op::I32Eq,
+            ]);
+            self.bail_if(bail);
+            self.ops(&[Op::End]);
+            self.mapped = true;
+        } else {
+            self.bail_if(bail);
+        }
+        self.ops(&[
+            Op::LocalGet(CPU),
+            Op::LocalGet(wide),
+            Op::I32WrapI64,
+            Op::I32Const(2),
+            Op::I32ShrU,
+            Op::I32Const(DATA_SLOT_MASK),
+            Op::I32And,
+            Op::I32Add,
+            Op::LocalTee(slot),
+            Op::I32Load(DATA_CACHE_OFFSET),
+            Op::LocalSet(tag),
+            Op::LocalGet(narrow),
+            Op::I32Const((DIRECT_MASK as i32) & DATA_LINE_MASK),
+            Op::I32And,
+            Op::I32Const((VALID | DIRTY) as i32),
+            Op::I32Or,
+            Op::LocalSet(line),
+        ]);
+        let miss = [
+            Op::LocalGet(tag),
+            Op::I32Const(DIRTY as i32),
+            Op::I32Or,
+            Op::LocalGet(line),
+            Op::I32Ne,
+        ];
+        if hit_only {
+            self.ops(&miss).ops(&[Op::I32Eqz, Op::If]);
+        }
+        if charged {
+            self.ops(&[
+                Op::LocalGet(BUDGET),
+                Op::I32Const(WRITEBACK as i32),
+                Op::I32Const(0),
+                Op::LocalGet(tag),
+                Op::I32Const(DIRTY as i32),
+                Op::I32And,
+                Op::Select,
+            ]);
+            if operation == CREATE_DIRTY {
+                self.ops(&[Op::I32Const(0)]).ops(&miss).ops(&[Op::Select]);
+            }
+            self.ops(&[Op::I32Sub]);
+            self.affordable(bail);
+        }
+        self.ops(&[Op::LocalGet(slot)]);
+        match operation {
+            CREATE_DIRTY => self.ops(&[Op::LocalGet(line)]),
+            HIT_WRITEBACK => {
+                self.ops(&[Op::LocalGet(tag), Op::I32Const(!(DIRTY as i32)), Op::I32And])
+            }
+            _ => self.ops(&[Op::I32Const(0)]),
+        };
+        self.ops(&[Op::I32Store(DATA_CACHE_OFFSET)]);
+        if hit_only {
+            self.ops(&[Op::End]);
+        }
+        self.merged = None;
+        self.ops(&[Op::Br(1), Op::End]);
+        self.exit(bail);
+        self.ops(&[Op::End]);
         Some(())
     }
 

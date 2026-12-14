@@ -17,13 +17,13 @@ pub(crate) const DATA_BYTES: usize = 4 * LINES;
 
 const INDEX_MASK: u32 = LINES as u32 - 1;
 const INSTRUCTION_CACHE: u32 = 0;
-const DATA_CACHE: u32 = 1;
-const INDEX_INVALIDATE: u32 = 0;
-const INDEX_STORE_TAG: u32 = 2;
-const CREATE_DIRTY: u32 = 3;
-const HIT_INVALIDATE: u32 = 4;
-const FILL_OR_WRITEBACK_INVALIDATE: u32 = 5;
-const HIT_WRITEBACK: u32 = 6;
+pub(crate) const DATA_CACHE: u32 = 1;
+pub(crate) const INDEX_INVALIDATE: u32 = 0;
+pub(crate) const INDEX_STORE_TAG: u32 = 2;
+pub(crate) const CREATE_DIRTY: u32 = 3;
+pub(crate) const HIT_INVALIDATE: u32 = 4;
+pub(crate) const FILL_OR_WRITEBACK_INVALIDATE: u32 = 5;
+pub(crate) const HIT_WRITEBACK: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
