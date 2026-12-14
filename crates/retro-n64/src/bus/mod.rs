@@ -468,6 +468,7 @@ pub(crate) mod tests {
         let mut bytes = vec![0; 0x20_0000];
         bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
         bytes[0x08..0x0C].copy_from_slice(&0x8000_0400_u32.to_be_bytes());
+        bytes[0x3E] = b'E';
         for (index, byte) in bytes.iter_mut().enumerate().skip(0x40) {
             *byte = (index % 251) as u8;
         }

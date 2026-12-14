@@ -125,9 +125,8 @@ impl Header {
 
     pub fn video_standard(&self) -> VideoStandard {
         match self.destination {
-            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z' => {
-                VideoStandard::Pal
-            }
+            0 | b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y'
+            | b'Z' => VideoStandard::Pal,
             b'B' => VideoStandard::Mpal,
             _ => VideoStandard::Ntsc,
         }
@@ -351,7 +350,7 @@ mod tests {
         for (destination, standard) in [
             (b'E', VideoStandard::Ntsc),
             (b'J', VideoStandard::Ntsc),
-            (0, VideoStandard::Ntsc),
+            (0, VideoStandard::Pal),
             (b'P', VideoStandard::Pal),
             (b'D', VideoStandard::Pal),
             (b'U', VideoStandard::Pal),
