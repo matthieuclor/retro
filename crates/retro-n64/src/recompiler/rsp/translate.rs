@@ -255,7 +255,7 @@ impl Region {
 pub fn translate(region: &Region, shared: bool) -> Vec<u8> {
     let mut translator = Translator::new(region);
     translator.emit();
-    translator.function.module(shared)
+    translator.function.module(shared, None)
 }
 
 struct Translator<'a> {

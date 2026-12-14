@@ -17,6 +17,8 @@ const SIMD_PREFIX: u8 = 0xFD;
 const BLOCK_TYPE: u8 = 0;
 const HELPER_TYPE: u8 = 1;
 const HELPER: u32 = 0;
+const INTERNAL_TYPE: u8 = 2;
+const INTERNAL: u32 = 2;
 const BLOCK: u8 = 1;
 
 pub const EXPORT: &str = "run";
@@ -34,6 +36,14 @@ pub struct Shape {
 
 pub const CPU_SHAPE: Shape = Shape {
     parameters: 8,
+    result: Value::I32,
+    helper: FLOAT,
+    helper_parameters: 2,
+    helper_result: Some(Value::I32),
+};
+
+pub const INTERNAL_SHAPE: Shape = Shape {
+    parameters: 3,
     result: Value::I32,
     helper: FLOAT,
     helper_parameters: 2,
@@ -112,6 +122,7 @@ pub enum Op {
     BrTable(u32),
     Return,
     CallHelper,
+    CallInternal,
     ReturnCallIndirect,
     Select,
     LocalGet(u32),
@@ -230,14 +241,18 @@ impl Function {
         self.depth
     }
 
-    pub fn module(&self, shared: bool) -> Vec<u8> {
+    pub fn module(&self, shared: bool, internal: Option<&Function>) -> Vec<u8> {
         let mut module = MAGIC.to_vec();
-        let mut types = vec![2];
         let shape = self.shape;
-        for (parameters, result) in [
+        let mut signatures = vec![
             (shape.parameters, Some(shape.result)),
             (shape.helper_parameters, shape.helper_result),
-        ] {
+        ];
+        signatures.extend(
+            internal.map(|function| (function.shape.parameters, Some(function.shape.result))),
+        );
+        let mut types = vec![signatures.len() as u8];
+        for (parameters, result) in signatures {
             types.push(FUNCTION_TYPE);
             unsigned(&mut types, parameters);
             types.extend((0..parameters).map(|_| Value::I32 as u8));
@@ -260,15 +275,20 @@ impl Function {
         name(&mut imports, shape.helper);
         imports.extend([FUNCTION_IMPORT, HELPER_TYPE]);
         section(&mut module, IMPORT_SECTION, imports);
-        section(&mut module, FUNCTION_SECTION, vec![1, BLOCK_TYPE]);
+        let mut functions = vec![BLOCK_TYPE];
+        functions.extend(internal.map(|_| INTERNAL_TYPE));
+        functions.insert(0, functions.len() as u8);
+        section(&mut module, FUNCTION_SECTION, functions);
         let mut exports = vec![1];
         name(&mut exports, EXPORT);
         exports.extend([FUNCTION_EXPORT, BLOCK]);
         section(&mut module, EXPORT_SECTION, exports);
-        let mut code = vec![1];
-        let body = self.encoded_body();
-        unsigned(&mut code, body.len() as u32);
-        code.extend(body);
+        let mut code = vec![1 + u8::from(internal.is_some())];
+        for function in std::iter::once(self).chain(internal) {
+            let body = function.encoded_body();
+            unsigned(&mut code, body.len() as u32);
+            code.extend(body);
+        }
         section(&mut module, CODE_SECTION, code);
         module
     }
@@ -311,6 +331,7 @@ fn encode(out: &mut Vec<u8>, op: Op) {
         }
         Op::Return => out.push(0x0F),
         Op::CallHelper => immediate(out, 0x10, HELPER),
+        Op::CallInternal => immediate(out, 0x10, INTERNAL),
         Op::ReturnCallIndirect => out.extend([0x13, BLOCK_TYPE, 0]),
         Op::Select => out.push(0x1B),
         Op::LocalGet(index) => immediate(out, 0x20, index),
@@ -504,7 +525,7 @@ mod tests {
         let function = Function::default();
         let imports = |shared: bool, limits: &[u8]| {
             function
-                .module(shared)
+                .module(shared, None)
                 .windows(limits.len())
                 .any(|window| window == limits)
         };

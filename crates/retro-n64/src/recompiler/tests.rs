@@ -23,6 +23,7 @@ const ENTRIES_BASE: usize = RDRAM_BASE;
 const PAGES: u32 = 0xA0;
 const BASE: u32 = 0x8000_0400;
 const NOP: u32 = 0;
+const TLBWI: u32 = 0x4200_0002;
 const IMEM: u32 = 0x0400_1000;
 const SP_STATUS: u32 = 0x0404_0010;
 const MI_INTERRUPT: u32 = 0x0430_0008;
@@ -372,6 +373,8 @@ fn compare_with_counters(
     let mut compiled = console(program);
     prepare(&mut compiled);
     compiled.run_with(cycles, Some(&mut recompiler));
+    interpreted.cpu_mut().take_mapped_access();
+    compiled.cpu_mut().take_mapped_access();
     assert_eq!(compiled.cpu(), interpreted.cpu());
     assert!(compiled.bus().rdram() == interpreted.bus().rdram());
     assert_eq!(rsp_state(&compiled), rsp_state(&interpreted));
@@ -501,6 +504,81 @@ fn charges_uncached_fetches_like_the_interpreter() {
     let (console, _) = compare(&program, 20_000);
 
     assert_eq!(console.cpu().gpr(3), 80);
+}
+
+fn move_to_cop0(rt: u32, rd: u32) -> u32 {
+    0x4080_0000 | rt << 16 | rd << 11
+}
+
+fn map_page(entry_hi: u32, low: [u32; 2], index: u32) -> Vec<u32> {
+    let mut program = load_address(4, entry_hi).to_vec();
+    program.extend([
+        move_to_cop0(4, 10),
+        immediate(0x0D, 5, 0, low[0] as i32),
+        move_to_cop0(5, 2),
+        immediate(0x0D, 6, 0, low[1] as i32),
+        move_to_cop0(6, 3),
+        move_to_cop0(0, 5),
+        immediate(0x0D, 6, 0, index as i32),
+        move_to_cop0(6, 0),
+        TLBWI,
+    ]);
+    program
+}
+
+#[test]
+fn compiles_code_reached_through_the_tlb() {
+    const WRITABLE: [u32; 2] = [0x07, 0x47];
+    let lengths = [map_page(0, WRITABLE, 0).len(), load_address(0, 0).len()];
+    let start = 1 + 2 * lengths[0] + 3 * lengths[1] + 2;
+    let mut program = vec![immediate(0x0D, 1, 0, 40)];
+    program.extend(map_page(0x0040_0000, WRITABLE, 0));
+    program.extend(map_page(0x0060_0000, [0x83, 0x83], 1));
+    program.extend(load_address(11, 0x0040_1800));
+    program.extend(load_address(12, 0x0060_0000));
+    program.extend(load_address(2, 0x0040_0400 + 4 * start as u32));
+    program.extend([special(0x08, 0, 2, 0), NOP]);
+    assert_eq!(program.len(), start);
+    program.extend(load_address(9, 0x8000_2000));
+    program.extend([
+        immediate(0x09, 3, 3, 2),
+        immediate(0x2B, 3, 9, 0),
+        immediate(0x23, 10, 9, 0),
+        immediate(0x2B, 3, 11, 0),
+        immediate(0x23, 13, 11, 0),
+        immediate(0x21, 14, 12, 2),
+        immediate(0x2B, 3, 12, 0),
+        immediate(0x23, 15, 12, 1),
+        immediate(0x09, 1, 1, -1),
+    ]);
+    let end = program.len();
+    program.extend([branch(0x05, 1, 0, end, start + 2), NOP]);
+    let after = program.len();
+    let idle_at = after + 4 + lengths[1] + lengths[0] + 2 * lengths[1] + 4;
+    program.extend([branch(0x05, 8, 0, after, idle_at), NOP]);
+    program.extend(load_address(
+        7,
+        BASE + 4 * (after as u32 + 4 + lengths[1] as u32),
+    ));
+    program.extend([special(0x08, 0, 7, 0), NOP]);
+    program.push(immediate(0x0D, 8, 0, 1));
+    program.push(immediate(0x0D, 1, 0, 40));
+    program.extend(map_page(0x0080_0000, WRITABLE, 0));
+    program.extend(load_address(11, 0x0080_1800));
+    program.extend(load_address(2, 0x0080_0400 + 4 * start as u32));
+    program.extend([special(0x08, 0, 2, 0), NOP]);
+    assert_eq!(program.len(), idle_at);
+    program.extend(idle(idle_at));
+
+    let (console, counters) = compare(&program, 150_000);
+
+    let idle_pc = 0x0080_0400 + 4 * idle_at as u32;
+    assert_eq!(console.cpu().gpr(3), 160);
+    assert_eq!(console.cpu().gpr(13), 160);
+    assert_eq!(console.bus().read_u32(0x1800), 160);
+    assert!((idle_pc..=idle_pc + 4).contains(&(console.cpu().pc() as u32)));
+    assert!(counters.calls.get() > 0);
+    assert!(counters.released.get() > 0);
 }
 
 #[test]

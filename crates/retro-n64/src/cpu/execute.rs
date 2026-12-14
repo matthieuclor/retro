@@ -7,7 +7,7 @@ use super::{
     sign_extend_word,
     tlb::Entry,
 };
-use crate::Bus;
+use crate::{Bus, physical_address};
 
 const LINK: usize = 31;
 const WORD_MASK: u64 = 0xFFFF_FFFF;
@@ -297,11 +297,11 @@ impl Cpu {
             0x00 => self.write(i.rt(), sign_extend_word(self.cop0.read(i.rd()))),
             0x01 => self.write(i.rt(), self.cop0.read(i.rd())),
             0x04 => {
-                self.cop0.write(i.rd(), sign_extend_word(self.gpr[i.rt()]));
+                self.write_cop0(i.rd(), sign_extend_word(self.gpr[i.rt()]));
                 Ok(())
             }
             0x05 => {
-                self.cop0.write(i.rd(), self.gpr[i.rt()]);
+                self.write_cop0(i.rd(), self.gpr[i.rt()]);
                 Ok(())
             }
             0x10..=0x1F => {
@@ -319,7 +319,15 @@ impl Cpu {
         }
     }
 
+    fn write_cop0(&mut self, index: usize, value: u64) {
+        if index == ENTRY_HI {
+            self.pages.clear();
+        }
+        self.cop0.write(index, value);
+    }
+
     fn tlb_read(&mut self) {
+        self.pages.clear();
         let entry = self.tlb.read(self.cop0.read(INDEX));
         self.cop0.set(PAGE_MASK, entry.page_mask);
         self.cop0.set(ENTRY_HI, entry.entry_hi);
@@ -335,6 +343,7 @@ impl Cpu {
             entry_lo1: self.cop0.read(ENTRY_LO1),
         };
         self.tlb.write(index, entry);
+        self.pages.clear();
     }
 
     fn tlb_probe(&mut self) {
@@ -412,6 +421,11 @@ impl Cpu {
     ) -> Result<u32, Fault> {
         let address = self.gpr[i.rs()].wrapping_add(i.signed_immediate());
         let physical = self.physical(address, size, store)?;
+        if physical_address(address as u32).is_none() {
+            let writable = store || self.tlb.writable(address, self.cop0.read(ENTRY_HI));
+            self.pages.fill(address as u32, physical, writable);
+            self.mapped_access = true;
+        }
         self.stall += self.caches.access(address, physical, size, store);
         Ok(physical)
     }

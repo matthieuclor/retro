@@ -85,6 +85,10 @@ impl Tlb {
             .position(|entry| entry.matches(entry_hi))
     }
 
+    pub fn writable(&self, address: u64, asid: u64) -> bool {
+        self.translate(address, asid, true).is_ok()
+    }
+
     pub fn translate(&self, address: u64, asid: u64, store: bool) -> Result<u32, Exception> {
         let entry_hi = address & VPN2 | asid & ASID;
         let Some(entry) = self.entries.iter().find(|entry| entry.matches(entry_hi)) else {
@@ -104,6 +108,49 @@ impl Tlb {
         }
         let frame = (lo >> PFN_SHIFT & PFN_MASK) << FRAME_SHIFT;
         Ok((frame & !offset | address & offset) as u32)
+    }
+}
+
+pub const PAGE_SLOTS: usize = 64;
+pub const PAGE_SHIFT: u32 = 12;
+pub const PAGE_FRAME: u32 = !0xFFF;
+pub const PAGE_VALID: u32 = 1;
+pub const PAGE_WRITABLE: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[repr(C)]
+pub struct Pages {
+    entries: [[u32; 2]; PAGE_SLOTS],
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            entries: [[0; 2]; PAGE_SLOTS],
+        }
+    }
+}
+
+impl Pages {
+    pub fn clear(&mut self) {
+        self.entries = [[0; 2]; PAGE_SLOTS];
+    }
+
+    pub fn fill(&mut self, address: u32, physical: u32, writable: bool) {
+        self.entries[(address >> PAGE_SHIFT) as usize % PAGE_SLOTS] = [
+            address & PAGE_FRAME | PAGE_VALID,
+            physical & PAGE_FRAME | u32::from(writable),
+        ];
+    }
+
+    #[cfg(test)]
+    pub fn raw(&self) -> &[[u32; 2]; PAGE_SLOTS] {
+        &self.entries
+    }
+
+    #[cfg(test)]
+    pub fn set_raw(&mut self, entries: [[u32; 2]; PAGE_SLOTS]) {
+        self.entries = entries;
     }
 }
 

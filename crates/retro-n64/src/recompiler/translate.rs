@@ -1,12 +1,14 @@
-use super::wasm::{Function, Op, Value};
+use super::wasm::{Function, INTERNAL_SHAPE, Op, Value};
 use crate::{
     Instruction,
     bus::CODE_PAGE_SHIFT,
     cpu::{
         DATA_CACHE_OFFSET, DATA_MISS, DELAY_SLOT_OFFSET, DIRTY, FCSR_OFFSET, FLOAT_STATUS,
         FLOAT_USABLE, FPR_OFFSET, FULL_FLOAT, GPR_OFFSET, HI_OFFSET, INSTRUCTION_CACHE_OFFSET,
-        INSTRUCTION_LINE, INSTRUCTION_MISS, LO_OFFSET, NEXT_PC_OFFSET, PC_OFFSET, STATUS_OFFSET,
-        UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT, UNCACHED_WORD, UNCACHED_WRITE, VALID, WRITEBACK,
+        INSTRUCTION_LINE, INSTRUCTION_MISS, LO_OFFSET, NEXT_PC_OFFSET, PAGE_FRAME,
+        PAGE_SHIFT as TLB_PAGE_SHIFT, PAGE_SLOTS, PAGE_VALID, PAGE_WRITABLE, PAGES_OFFSET,
+        PC_OFFSET, STATUS_OFFSET, UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT, UNCACHED_WORD,
+        UNCACHED_WRITE, VALID, WRITEBACK,
     },
     rdram::PAGE_SHIFT,
 };
@@ -20,6 +22,10 @@ const BUDGET: u32 = 5;
 const ENTRY: u32 = 6;
 const FENCES: u32 = 7;
 const FENCE_BYTES: u32 = 8;
+const ADDRESS: u32 = 1;
+const MODE: u32 = 2;
+const STORE_MODE: u32 = 8;
+const UNMAPPED: i32 = -1;
 const CHAIN_LEVEL: u32 = 1;
 const DISPATCH_LEVEL: u32 = 2;
 const MAX_BLOCKS: usize = 64;
@@ -247,8 +253,14 @@ pub struct Translation {
     pub entries: Vec<(u64, u8)>,
 }
 
+pub struct Origin {
+    pub physical: u32,
+    pub tlb: bool,
+}
+
 pub fn translate(
     start: u64,
+    origin: Origin,
     page: &[u32],
     ram_size: u32,
     float: Option<bool>,
@@ -259,14 +271,22 @@ pub fn translate(
     let guard = float
         .filter(|_| region.floating())
         .map(|full| FLOAT_USABLE | if full { FULL_FLOAT } else { 0 });
+    let offset = origin.physical.wrapping_sub(start as u32);
     let mut first = Translator::new(ram_size, float);
+    first.offset = offset;
+    first.tlb = origin.tlb;
     first.emit(&region, guard)?;
     let mut translator = Translator::new(ram_size, float);
+    translator.offset = offset;
+    translator.tlb = origin.tlb;
     translator.load = first.touched;
     translator.flush = first.written;
     translator.emit(&region, guard)?;
     Some(Translation {
-        module: translator.function.module(shared),
+        module: translator.function.module(
+            shared,
+            translator.mapped.then(|| mapping(ram_size - 1)).as_ref(),
+        ),
         entries: region
             .blocks
             .iter()
@@ -275,9 +295,80 @@ pub fn translate(
     })
 }
 
+fn mapping(ram_mask: u32) -> Function {
+    let mut function = Function::new(INTERNAL_SHAPE);
+    let [slot, frame] = [0; 2].map(|_| function.local(Value::I32));
+    let unmapped = [Op::If, Op::I32Const(UNMAPPED), Op::Return, Op::End];
+    let index_mask = ((PAGE_SLOTS - 1) * 8) as i32;
+    let ops = [
+        &[
+            Op::LocalGet(ADDRESS),
+            Op::LocalGet(MODE),
+            Op::I32Const(STORE_MODE as i32 - 1),
+            Op::I32And,
+            Op::I32And,
+        ][..],
+        &unmapped,
+        &[
+            Op::LocalGet(CPU),
+            Op::LocalGet(ADDRESS),
+            Op::I32Const(TLB_PAGE_SHIFT as i32 - 3),
+            Op::I32ShrU,
+            Op::I32Const(index_mask),
+            Op::I32And,
+            Op::I32Add,
+            Op::LocalTee(slot),
+            Op::I32Load(PAGES_OFFSET),
+            Op::LocalGet(ADDRESS),
+            Op::I32Const(PAGE_FRAME as i32),
+            Op::I32And,
+            Op::I32Const(PAGE_VALID as i32),
+            Op::I32Or,
+            Op::I32Ne,
+        ],
+        &unmapped,
+        &[
+            Op::LocalGet(slot),
+            Op::I32Load(PAGES_OFFSET + 4),
+            Op::LocalTee(frame),
+            Op::I32Const(PAGE_WRITABLE as i32),
+            Op::I32And,
+            Op::I32Eqz,
+            Op::LocalGet(MODE),
+            Op::I32Const(STORE_MODE as i32),
+            Op::I32And,
+            Op::I32Const(0),
+            Op::I32Ne,
+            Op::I32And,
+        ],
+        &unmapped,
+        &[
+            Op::LocalGet(frame),
+            Op::I32Const(PAGE_FRAME as i32),
+            Op::I32And,
+            Op::LocalGet(ADDRESS),
+            Op::I32Const(!PAGE_FRAME as i32),
+            Op::I32And,
+            Op::I32Or,
+            Op::LocalTee(ADDRESS),
+            Op::I32Const(!ram_mask as i32),
+            Op::I32And,
+        ],
+        &unmapped,
+        &[Op::LocalGet(ADDRESS)],
+    ];
+    for op in ops.concat() {
+        function.emit(op);
+    }
+    function
+}
+
 struct Translator {
     function: Function,
     ram_mask: u32,
+    offset: u32,
+    tlb: bool,
+    mapped: bool,
     float: Option<bool>,
     blocks: Vec<u64>,
     current: usize,
@@ -311,6 +402,9 @@ impl Translator {
         Self {
             function,
             ram_mask: ram_size - 1,
+            offset: 0,
+            tlb: false,
+            mapped: false,
             float,
             blocks: Vec::new(),
             current: 0,
@@ -421,7 +515,7 @@ impl Translator {
         let first = block.pc / line;
         let last = (block.pc + 4 * length - 1) / line;
         for index in first..=last {
-            let address = (index * line) as u32;
+            let address = ((index * line) as u32).wrapping_add(self.offset);
             let offset = INSTRUCTION_CACHE_OFFSET + 4 * (index & INSTRUCTION_INDEX_MASK) as u32;
             let tag = (address & DIRECT_MASK | VALID) as i32;
             self.ops(&[
@@ -1172,14 +1266,32 @@ impl Translator {
             Op::I64ExtendI32S,
             Op::LocalGet(wide),
             Op::I64Ne,
+        ]);
+        self.bail_if(bail);
+        self.ops(&[
             Op::LocalGet(narrow),
             Op::I32Const(mask as i32),
             Op::I32And,
             Op::I32Const(DIRECT as i32),
             Op::I32Ne,
-            Op::I32Or,
         ]);
-        self.bail_if(bail);
+        if self.tlb {
+            self.ops(&[
+                Op::If,
+                Op::LocalGet(CPU),
+                Op::LocalGet(narrow),
+                Op::I32Const((size - 1 + if store { STORE_MODE } else { 0 }) as i32),
+                Op::CallInternal,
+                Op::LocalTee(narrow),
+                Op::I32Const(UNMAPPED),
+                Op::I32Eq,
+            ]);
+            self.bail_if(bail);
+            self.ops(&[Op::End]);
+            self.mapped = true;
+        } else {
+            self.bail_if(bail);
+        }
         let pages = (self.ram_mask + 1) >> PAGE_SHIFT;
         let table = FENCE_BYTES * if store { pages + 1 } else { 1 };
         self.ops(&[

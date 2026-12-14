@@ -43,6 +43,11 @@ impl Console {
         &self.cpu
     }
 
+    #[cfg(test)]
+    pub(crate) fn cpu_mut(&mut self) -> &mut Cpu {
+        &mut self.cpu
+    }
+
     pub fn rsp(&self) -> &Rsp {
         &self.rsp
     }

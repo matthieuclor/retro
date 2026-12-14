@@ -51,6 +51,12 @@ impl Cpu {
         put(&mut image, FCSR_OFFSET, &control.to_le_bytes());
         image[DELAY_SLOT_OFFSET as usize] = u8::from(self.delay_slot);
         put(&mut image, INSTRUCTION_CACHE_OFFSET, &self.caches.raw());
+        for (index, entry) in self.pages.raw().iter().enumerate() {
+            for (half, word) in entry.iter().enumerate() {
+                let offset = PAGES_OFFSET + 8 * index as u32 + 4 * half as u32;
+                put(&mut image, offset, &word.to_le_bytes());
+            }
+        }
         image
     }
 
@@ -75,6 +81,14 @@ impl Cpu {
         let caches = INSTRUCTION_CACHE_OFFSET as usize;
         self.caches
             .set_raw(&image[caches..caches + 8 * cache::LINES]);
+        self.pages.set_raw(std::array::from_fn(|index| {
+            std::array::from_fn(|half| {
+                u32::from_le_bytes(take(
+                    image,
+                    PAGES_OFFSET + 8 * index as u32 + 4 * half as u32,
+                ))
+            })
+        }));
     }
 }
 

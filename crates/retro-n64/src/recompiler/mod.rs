@@ -4,7 +4,7 @@ mod wasm;
 
 pub use wasm::{EXPORT, FLOAT, RSP};
 
-use translate::{ENTRY_BITS, Translation};
+use translate::{ENTRY_BITS, Origin, Translation};
 
 use std::cell::Cell;
 
@@ -16,7 +16,9 @@ const THRESHOLD: u8 = u8::MAX;
 const THRESHOLD: u8 = 16;
 const ENTRY_MASK: u32 = (1 << ENTRY_BITS) - 1;
 const SLOTS: usize = 1 << (CODE_PAGE_SHIFT - 2);
-const PAGE_ENTRIES: usize = 2 * SLOTS;
+const MAPPED: usize = 2;
+const PAGE_ENTRIES: usize = 3 * SLOTS;
+const PAGE_BASE: u32 = !((1 << CODE_PAGE_SHIFT) - 1);
 const NO_PAGE: u32 = 0;
 const EMPTY: u32 = 0;
 const REJECTED: u32 = u32::MAX;
@@ -66,6 +68,10 @@ pub(crate) struct Progress {
 pub struct Recompiler {
     engine: Box<dyn Engine>,
     directory: Vec<u32>,
+    mapped: Vec<Option<u32>>,
+    rejected: Option<u64>,
+    stopped: Option<u64>,
+    mapping: Vec<bool>,
     functions: Vec<u32>,
     lengths: Vec<u8>,
     hits: Vec<u8>,
@@ -78,6 +84,10 @@ impl Recompiler {
         Self {
             engine,
             directory: Vec::new(),
+            mapped: Vec::new(),
+            rejected: None,
+            stopped: None,
+            mapping: Vec::new(),
             functions: vec![EMPTY; PAGE_ENTRIES],
             lengths: vec![0; PAGE_ENTRIES],
             hits: vec![0; PAGE_ENTRIES],
@@ -139,12 +149,21 @@ impl Recompiler {
     }
 
     pub(crate) fn run(&mut self, cpu: &mut Cpu, bus: &mut Bus, budget: u64) -> Progress {
+        if cpu.take_mapped_access()
+            && let Some(page) = self.stopped.and_then(|pc| self.code_page(cpu, pc))
+            && !self.mapping[page]
+        {
+            self.mapping[page] = true;
+            self.invalidate(page);
+        }
         for page in bus.take_dirty() {
+            self.rejected = None;
             self.invalidate(page as usize);
         }
         let mut progress = Progress::default();
         while progress.used < budget && cpu.compilable() {
             let Some(slot) = self.lookup(cpu, bus) else {
+                self.stopped = Some(cpu.pc());
                 break;
             };
             let limit = (budget - progress.used).min(LIMIT) as u32;
@@ -173,24 +192,40 @@ impl Recompiler {
         progress
     }
 
+    fn code_page(&self, cpu: &Cpu, pc: u64) -> Option<usize> {
+        let (physical, _) = locate(cpu, pc)?;
+        let page = (physical >> CODE_PAGE_SHIFT) as usize;
+        (page < self.mapping.len()).then_some(page)
+    }
+
     fn lookup(&mut self, cpu: &Cpu, bus: &mut Bus) -> Option<usize> {
         let pc = cpu.pc();
-        let virtual_address = pc as u32;
-        if pc != virtual_address as i32 as u64 || virtual_address & 3 != 0 {
+        if self.rejected == Some(pc) {
             return None;
         }
-        let physical = physical_address(virtual_address)?;
+        self.rejected = None;
+        let (physical, segment) = locate(cpu, pc)?;
         if physical >= bus.rdram_size() {
             return None;
         }
+        let virtual_address = pc as u32;
         let page = (physical >> CODE_PAGE_SHIFT) as usize;
         if self.directory.is_empty() {
-            self.directory = vec![NO_PAGE; (bus.rdram_size() >> CODE_PAGE_SHIFT) as usize];
+            let pages = (bus.rdram_size() >> CODE_PAGE_SHIFT) as usize;
+            self.directory = vec![NO_PAGE; pages];
+            self.mapped = vec![None; pages];
+            self.mapping = vec![false; pages];
         }
         if self.directory[page] == NO_PAGE {
             self.directory[page] = self.allocate();
         }
-        let segment = (virtual_address >> 29) as usize & 1;
+        if segment == MAPPED {
+            let base = virtual_address & PAGE_BASE;
+            if self.mapped[page] != Some(base) {
+                self.clear(page, MAPPED);
+                self.mapped[page] = Some(base);
+            }
+        }
         let entry = self.entry(page, segment, physical);
         match self.functions[entry] {
             EMPTY => {
@@ -210,13 +245,19 @@ impl Recompiler {
                 let ram_size = bus.rdram_size();
                 let shared = self.engine.shares_memory();
                 let float = cpu.float_mode();
-                let compiled = translate::translate(pc, &words, ram_size, float, shared, known)
-                    .and_then(|Translation { module, entries }| {
-                        Some((self.engine.compile(&module)?, entries))
-                    });
+                let origin = Origin {
+                    physical,
+                    tlb: self.mapping[page],
+                };
+                let compiled =
+                    translate::translate(pc, origin, &words, ram_size, float, shared, known)
+                        .and_then(|Translation { module, entries }| {
+                            Some((self.engine.compile(&module)?, entries))
+                        });
                 bus.mark_code(page);
                 let Some((function, entries)) = compiled else {
                     self.functions[entry] = REJECTED;
+                    self.rejected = Some(pc);
                     return None;
                 };
                 for (index, &(block, length)) in entries.iter().enumerate() {
@@ -226,7 +267,10 @@ impl Recompiler {
                 }
                 Some(entry)
             }
-            REJECTED => None,
+            REJECTED => {
+                self.rejected = Some(pc);
+                None
+            }
             _ => Some(entry),
         }
     }
@@ -247,19 +291,31 @@ impl Recompiler {
     }
 
     fn invalidate(&mut self, page: usize) {
-        let offset = self.directory.get_mut(page).map_or(NO_PAGE, std::mem::take);
+        let offset = self.directory.get(page).copied().unwrap_or(NO_PAGE);
         if offset == NO_PAGE {
             return;
         }
-        let start = offset as usize / 4;
-        for entry in start..start + PAGE_ENTRIES {
+        let segments = if self.mapped[page].take().is_some() {
+            MAPPED + 1
+        } else {
+            MAPPED
+        };
+        for segment in 0..segments {
+            self.clear(page, segment);
+        }
+        self.directory[page] = NO_PAGE;
+        self.free.push(offset);
+    }
+
+    fn clear(&mut self, page: usize, segment: usize) {
+        let start = self.directory[page] as usize / 4 + segment * SLOTS;
+        for entry in start..start + SLOTS {
             let value = std::mem::replace(&mut self.functions[entry], EMPTY);
             if value != EMPTY && value != REJECTED && value & ENTRY_MASK == 0 {
                 self.engine.release(value >> ENTRY_BITS);
             }
             self.hits[entry] = 0;
         }
-        self.free.push(offset);
     }
 }
 
@@ -274,3 +330,14 @@ impl Drop for Recompiler {
 
 #[cfg(test)]
 mod tests;
+
+fn locate(cpu: &Cpu, pc: u64) -> Option<(u32, usize)> {
+    let virtual_address = pc as u32;
+    if pc != virtual_address as i32 as u64 || virtual_address & 3 != 0 {
+        return None;
+    }
+    match physical_address(virtual_address) {
+        Some(physical) => Some((physical, (virtual_address >> 29) as usize & 1)),
+        None => Some((cpu.code_address(pc)?, MAPPED)),
+    }
+}

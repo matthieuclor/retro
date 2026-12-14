@@ -16,7 +16,7 @@ use cop0::{
     BAD_VADDR, CAUSE, CAUSE_BRANCH_DELAY, CAUSE_RCP, Cop0, ENTRY_HI, EPC, STATUS, STATUS_BEV,
     STATUS_EXL,
 };
-use tlb::Tlb;
+use tlb::{Pages, Tlb};
 
 use crate::{Bus, physical_address};
 
@@ -57,10 +57,12 @@ pub(crate) const FCSR_OFFSET: u32 = (offset_of!(Cpu, fpu) + fpu::CONTROL_OFFSET)
 pub(crate) const INSTRUCTION_CACHE_OFFSET: u32 =
     (offset_of!(Cpu, caches) + cache::INSTRUCTION_BYTES) as u32;
 pub(crate) const DATA_CACHE_OFFSET: u32 = (offset_of!(Cpu, caches) + cache::DATA_BYTES) as u32;
+pub(crate) const PAGES_OFFSET: u32 = offset_of!(Cpu, pages) as u32;
 pub(crate) use cache::{
     DATA_MISS, DIRTY, INSTRUCTION_LINE, INSTRUCTION_MISS, UNCACHED_DOUBLEWORD, UNCACHED_SEGMENT,
     UNCACHED_WORD, UNCACHED_WRITE, VALID, WRITEBACK,
 };
+pub(crate) use tlb::{PAGE_FRAME, PAGE_SHIFT, PAGE_SLOTS, PAGE_VALID, PAGE_WRITABLE};
 pub(crate) const FLOAT_STATUS: u64 = cop0::STATUS_COP1 | cop0::STATUS_FULL_FLOAT;
 pub(crate) const FULL_FLOAT: u64 = cop0::STATUS_FULL_FLOAT;
 pub(crate) const FLOAT_USABLE: u64 = cop0::STATUS_COP1;
@@ -80,6 +82,8 @@ pub struct Cpu {
     tlb: Tlb,
     fpu: fpu::Registers,
     caches: Caches,
+    pages: Pages,
+    mapped_access: bool,
     stall: u64,
 }
 
@@ -101,6 +105,8 @@ impl Cpu {
             tlb: Tlb::default(),
             fpu: fpu::Registers::default(),
             caches: Caches::default(),
+            pages: Pages::default(),
+            mapped_access: false,
             stall: 0,
         }
     }
@@ -213,6 +219,14 @@ impl Cpu {
 
     pub(crate) fn advance(&mut self, cycles: u64) {
         self.cop0.advance(cycles);
+    }
+
+    pub(crate) fn take_mapped_access(&mut self) -> bool {
+        std::mem::take(&mut self.mapped_access)
+    }
+
+    pub(crate) fn code_address(&self, pc: u64) -> Option<u32> {
+        self.physical(pc, 4, false).ok()
     }
 
     fn fetch(&mut self, bus: &Bus, pc: u64) -> Result<Instruction, Fault> {
