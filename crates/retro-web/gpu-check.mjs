@@ -4,9 +4,9 @@ import { create, globals } from "webgpu";
 
 Object.assign(globalThis, globals);
 const { GpuRdp } = await import("./www/gpu/rdp.js");
-const { DRAW_WORDS } = await import("./www/gpu/shader.js");
+const { DRAW_WORDS, LOAD_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
 
-const MAGIC = "N64GPU01";
+const MAGIC = "N64GPU02";
 
 class Reader {
   constructor(bytes) {
@@ -75,19 +75,30 @@ async function check(device, path) {
   reader.offset = 8;
   const rdram = reader.block().slice();
   const hidden = reader.block().slice();
-  const renderer = new GpuRdp(device, rdram, hidden);
+  const tmem = reader.block().slice();
+  const renderer = new GpuRdp(device, rdram, hidden, tmem);
   let batches = 0;
   let draws = 0;
+  let copies = 0;
+  let loads = 0;
   let matching = 0;
   let failure = null;
   let gpuTime = 0;
   while (!reader.done) {
     const uploads = reader.runs();
-    const batch = { states: reader.words(), draws: reader.words(), spans: reader.words(), passes: reader.words() };
+    const batch = {
+      states: reader.words(),
+      draws: reader.words(),
+      spans: reader.words(),
+      passes: reader.words(),
+      loads: reader.words(),
+      segments: reader.words(),
+    };
     const expectedRdram = reader.runs();
     const expectedHidden = reader.runs();
     const rdramHash = reader.u32();
     const hiddenHash = reader.u32();
+    const expectedTmem = reader.block();
     apply(rdram, uploads);
     apply(rdram, expectedRdram);
     apply(hidden, expectedHidden);
@@ -106,15 +117,20 @@ async function check(device, path) {
     gpuTime += performance.now() - started;
     const rdramAt = firstDifference(result.rdram, rdram);
     const hiddenAt = firstDifference(result.hidden, hidden);
-    if (rdramAt < 0 && hiddenAt < 0) {
+    const tmemAt = firstDifference(result.tmem, expectedTmem);
+    if (rdramAt < 0 && hiddenAt < 0 && tmemAt < 0) {
       matching += 1;
     } else if (!failure) {
-      failure = `batch ${batches}: rdram ${rdramAt} hidden ${hiddenAt}`;
+      failure = `batch ${batches}: rdram ${rdramAt} hidden ${hiddenAt} tmem ${tmemAt}`;
     }
     batches += 1;
     draws += batch.draws.length / DRAW_WORDS;
+    loads += batch.loads.length / LOAD_WORDS;
+    for (let draw = 0; draw < batch.draws.length; draw += DRAW_WORDS) {
+      copies += ((batch.states[batch.draws[draw] * STATE_WORDS + 1] >>> 20) & 3) === 2 ? 1 : 0;
+    }
   }
-  return { name: basename(path, ".gpu"), batches, draws, matching, failure, gpuTime };
+  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime };
 }
 
 const paths = process.argv.slice(2);
@@ -131,7 +147,7 @@ for (const path of paths) {
   failed ||= result.matching !== result.batches;
   console.log(
     `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.batches).padEnd(3)} ` +
-      `${String(result.draws).padStart(6)} draws ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch` +
+      `${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch` +
       (result.failure ? `  ${result.failure}` : ""),
   );
 }

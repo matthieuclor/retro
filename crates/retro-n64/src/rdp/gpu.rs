@@ -1,12 +1,18 @@
+use std::ops::Range;
+
 use super::{
-    COPY, FILL,
+    COPY, FILL, Footprint,
     deferred::{Batch, DrawState, Op, STATE_WORDS},
     edge::{self, ATTRIBUTES, Primitive},
+    tile::{self, Tile},
+    tmem::Load,
 };
 
 pub const DRAW_WORDS: usize = 36;
 pub const SPAN_WORDS: usize = 24;
 pub const PASS_WORDS: usize = 6;
+pub const LOAD_WORDS: usize = 12;
+pub const SEGMENT_WORDS: usize = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GpuBatch {
@@ -14,59 +20,147 @@ pub struct GpuBatch {
     pub draws: Vec<u32>,
     pub spans: Vec<u32>,
     pub passes: Vec<u32>,
+    pub loads: Vec<u32>,
+    pub segments: Vec<u32>,
 }
 
-pub(crate) fn supported(state: &DrawState, op: &Op) -> bool {
-    matches!(op, Op::Draw { .. }) && state.cycle_type() == FILL
+pub(crate) fn supported(state: &DrawState) -> bool {
+    matches!(state.cycle_type(), FILL | COPY)
+}
+
+#[derive(Default)]
+struct Encoder {
+    gpu: GpuBatch,
+    target: Option<(super::Image, u32)>,
+    pass: Option<[u32; PASS_WORDS]>,
+    segment: [u32; SEGMENT_WORDS],
+    written: Vec<Range<usize>>,
+    draws: u32,
+    loads: u32,
+}
+
+impl Encoder {
+    fn close_pass(&mut self) {
+        self.gpu
+            .passes
+            .extend(self.pass.take().into_iter().flatten());
+    }
+
+    fn close_segment(&mut self) {
+        self.close_pass();
+        let passes = (self.gpu.passes.len() / PASS_WORDS) as u32;
+        self.segment[3] = passes - self.segment[2];
+        if self.segment[1] + self.segment[3] > 0 {
+            self.gpu.segments.extend(self.segment);
+        }
+        self.segment = [self.loads, 0, passes, 0];
+        self.target = None;
+        self.written.clear();
+    }
+
+    fn load(&mut self, tile: &Tile, image: &tile::Image, kind: Load, word: u64) {
+        let reads = Footprint::load_range(*image, kind, word);
+        let overlaps = reads.is_some_and(|reads| {
+            self.written
+                .iter()
+                .any(|written| written.start < reads.end && reads.start < written.end)
+        });
+        if overlaps {
+            self.close_segment();
+        }
+        let kind = match kind {
+            Load::Tile => 0,
+            Load::Block => 1,
+            Load::Tlut => 2,
+        };
+        self.gpu.loads.extend([
+            kind,
+            image.size,
+            image.width,
+            image.address,
+            tile.format,
+            tile.size,
+            tile.line,
+            tile.address,
+            tile.s.low as u32,
+            tile.t.low as u32,
+            word as u32,
+            (word >> 32) as u32,
+        ]);
+        debug_assert_eq!(self.gpu.loads.len() % LOAD_WORDS, 0);
+        self.segment[1] += 1;
+        self.loads += 1;
+    }
+
+    fn draw(&mut self, state: usize, draw_state: &DrawState, primitive: &Primitive) {
+        let images = (draw_state.color_image(), draw_state.depth_image());
+        if self.target != Some(images) {
+            self.close_pass();
+            self.target = Some(images);
+        }
+        let copy = draw_state.cycle_type() == COPY;
+        let bounds = encode_draw(&mut self.gpu, state, self.loads, copy, primitive);
+        let current = self
+            .pass
+            .get_or_insert([self.draws, 0, u32::MAX, u32::MAX, 0, 0]);
+        current[1] += 1;
+        if let Some([left, top, right, bottom]) = bounds {
+            current[2] = current[2].min(left);
+            current[3] = current[3].min(top);
+            current[4] = current[4].max(right);
+            current[5] = current[5].max(bottom);
+        }
+        self.written
+            .extend(draw_state.writes().into_iter().flatten());
+        self.draws += 1;
+    }
 }
 
 impl Batch {
     pub(crate) fn retain_supported(&mut self) {
         let states = &self.states;
         self.ops.retain(|op| match op {
-            Op::Draw { state, .. } => supported(&states[*state], op),
-            Op::Load { .. } => false,
+            Op::Draw { state, .. } => supported(&states[*state]),
+            Op::Load { .. } => true,
         });
     }
 
     pub(crate) fn encode(&self) -> GpuBatch {
-        let mut gpu = GpuBatch::default();
+        let mut encoder = Encoder::default();
         for state in &self.states {
             let words = state.words();
             debug_assert_eq!(words.len(), STATE_WORDS);
-            gpu.states.extend(words);
+            encoder.gpu.states.extend(words);
         }
-        let mut target = None;
-        let mut pass: Option<[u32; PASS_WORDS]> = None;
-        let mut index = 0;
         for op in &self.ops {
-            let Op::Draw { state, setup } = op else {
-                continue;
-            };
-            let draw_state = &self.states[*state];
-            let primitive = edge::walk(setup, draw_state.clip(), draw_state.cycle_type() == COPY);
-            let images = (draw_state.color_image(), draw_state.depth_image());
-            if target != Some(images) {
-                gpu.passes.extend(pass.take().into_iter().flatten());
-                target = Some(images);
+            match op {
+                Op::Draw { state, setup } => {
+                    let draw_state = &self.states[*state];
+                    let copy = draw_state.cycle_type() == COPY;
+                    let primitive = edge::walk(setup, draw_state.clip(), copy);
+                    encoder.draw(*state, draw_state, &primitive);
+                }
+                Op::Load {
+                    tile,
+                    image,
+                    kind,
+                    word,
+                    ..
+                } => encoder.load(tile, image, *kind, *word),
             }
-            let bounds = encode_draw(&mut gpu, *state, &primitive);
-            let current = pass.get_or_insert([index, 0, u32::MAX, u32::MAX, 0, 0]);
-            current[1] += 1;
-            if let Some([left, top, right, bottom]) = bounds {
-                current[2] = current[2].min(left);
-                current[3] = current[3].min(top);
-                current[4] = current[4].max(right);
-                current[5] = current[5].max(bottom);
-            }
-            index += 1;
         }
-        gpu.passes.extend(pass.into_iter().flatten());
-        gpu
+        encoder.close_segment();
+        encoder.gpu
     }
 }
 
-fn encode_draw(gpu: &mut GpuBatch, state: usize, primitive: &Primitive) -> Option<[u32; 4]> {
+fn encode_draw(
+    gpu: &mut GpuBatch,
+    state: usize,
+    slot: u32,
+    copy: bool,
+    primitive: &Primitive,
+) -> Option<[u32; 4]> {
     let rows = (primitive.last - primitive.first + 1).max(0);
     let offset = (gpu.spans.len() / SPAN_WORDS) as u32;
     let mut draw = vec![
@@ -83,9 +177,10 @@ fn encode_draw(gpu: &mut GpuBatch, state: usize, primitive: &Primitive) -> Optio
     draw.extend(primitive.correct_x.map(|value| value as u32));
     draw.extend(primitive.correct_y.map(|value| value as u32));
     draw.extend(primitive.texture_dy.map(|value| value as u32));
-    draw.push(0);
+    draw.push(slot);
     debug_assert_eq!(draw.len(), DRAW_WORDS);
     gpu.draws.extend(draw);
+    let before = i32::from(copy);
     let mut bounds: Option<[u32; 4]> = None;
     for y in primitive.first..primitive.first + rows {
         let span = primitive
@@ -107,7 +202,10 @@ fn encode_draw(gpu: &mut GpuBatch, state: usize, primitive: &Primitive) -> Optio
             words[8..12].copy_from_slice(&span.minor.map(|value| value as u32));
             words[12] = invalid;
             words[13..13 + ATTRIBUTES].copy_from_slice(&span.values.map(|value| value as u32));
-            let (low, high) = (span.left.min(span.right), span.left.max(span.right));
+            let (low, high) = (
+                span.left.min(span.right) - before,
+                span.left.max(span.right),
+            );
             let area = [
                 low.max(0) as u32,
                 y.max(0) as u32,

@@ -52,7 +52,7 @@ const SET_TILE: u64 = 0x35;
 const SET_TILE_SIZE: u64 = 0x32;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Modes(u64);
+pub(crate) struct Modes(u64);
 
 impl Modes {
     fn cycle_type(self) -> u64 {

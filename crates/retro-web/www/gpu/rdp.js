@@ -1,34 +1,44 @@
-import { PASS_WORDS, RDP_SHADER, TILE } from "./shader.js";
+import { LOAD_WORDS, PASS_WORDS, RDP_SHADER, SEGMENT_WORDS, TILE, TMEM_WORDS } from "./shader.js";
 
-const PASS_STRIDE = 256;
+const RECORD_STRIDE = 256;
+const RECORD_SIZE = 32;
+const SLOT_BYTES = TMEM_WORDS * 4;
 const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
 
 export class GpuRdp {
-  constructor(device, rdram, hidden) {
+  constructor(device, rdram, hidden, tmem) {
     this.device = device;
     this.size = rdram.byteLength;
     this.rdram = this.#buffer(this.size, STORAGE | GPUBufferUsage.COPY_SRC);
     this.hidden = this.#buffer(this.size * 2, STORAGE | GPUBufferUsage.COPY_SRC);
+    this.tmemBase = this.#buffer(SLOT_BYTES, STORAGE | GPUBufferUsage.COPY_SRC);
     device.queue.writeBuffer(this.rdram, 0, rdram);
     device.queue.writeBuffer(this.hidden, 0, Uint32Array.from(hidden));
-    const storage = (type) => ({ visibility: GPUShaderStage.COMPUTE, buffer: { type } });
+    device.queue.writeBuffer(this.tmemBase, 0, Uint32Array.from(new Uint16Array(tmem.slice().buffer)));
+    const entry = (buffer) => ({ visibility: GPUShaderStage.COMPUTE, buffer });
     this.layout = device.createBindGroupLayout({
       entries: [
-        storage("storage"),
-        storage("storage"),
-        storage("read-only-storage"),
-        storage("read-only-storage"),
-        storage("read-only-storage"),
-        { visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true } },
-      ].map((entry, binding) => ({ binding, ...entry })),
+        entry({ type: "storage" }),
+        entry({ type: "storage" }),
+        entry({ type: "read-only-storage" }),
+        entry({ type: "read-only-storage" }),
+        entry({ type: "read-only-storage" }),
+        entry({ type: "uniform", hasDynamicOffset: true }),
+        entry({ type: "read-only-storage" }),
+        entry({ type: "storage" }),
+      ].map((value, binding) => ({ binding, ...value })),
     });
-    this.pipeline = device.createComputePipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
-      compute: { module: device.createShaderModule({ code: RDP_SHADER }), entryPoint: "main" },
-    });
-    this.inputs = { states: null, draws: null, spans: null, passes: null };
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
+    const module = device.createShaderModule({ code: RDP_SHADER });
+    this.drawPipeline = device.createComputePipeline({ layout, compute: { module, entryPoint: "main" } });
+    this.loadPipeline = device.createComputePipeline({ layout, compute: { module, entryPoint: "load_main" } });
+    this.inputs = { states: null, draws: null, spans: null, loads: null, records: null, tmem: null };
     const readable = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
-    this.staging = { rdram: this.#buffer(this.size, readable), hidden: this.#buffer(this.size * 2, readable) };
+    this.staging = {
+      rdram: this.#buffer(this.size, readable),
+      hidden: this.#buffer(this.size * 2, readable),
+      tmem: this.#buffer(SLOT_BYTES, readable),
+    };
   }
 
   upload(runs) {
@@ -37,36 +47,54 @@ export class GpuRdp {
     }
   }
 
-  run({ states, draws, spans, passes }) {
-    const count = passes.length / PASS_WORDS;
-    if (count === 0) {
+  run({ states, draws, spans, passes, loads, segments }) {
+    const steps = [];
+    for (let index = 0; index < segments.length; index += SEGMENT_WORDS) {
+      const [firstLoad, loadCount, firstPass, passCount] = segments.subarray(index, index + SEGMENT_WORDS);
+      if (loadCount > 0) {
+        steps.push({ load: true, record: [firstLoad, loadCount] });
+      }
+      for (let pass = firstPass; pass < firstPass + passCount; pass += 1) {
+        const record = passes.subarray(pass * PASS_WORDS, (pass + 1) * PASS_WORDS);
+        const [, count, left, top, right, bottom] = record;
+        if (count > 0 && left <= right && top <= bottom) {
+          steps.push({ load: false, record });
+        }
+      }
+    }
+    if (steps.length === 0) {
       return;
     }
-    const uniforms = new Uint32Array((count * PASS_STRIDE) / 4);
-    for (let pass = 0; pass < count; pass += 1) {
-      uniforms.set(passes.subarray(pass * PASS_WORDS, (pass + 1) * PASS_WORDS), (pass * PASS_STRIDE) / 4);
-    }
+    const records = new Uint32Array((steps.length * RECORD_STRIDE) / 4);
+    steps.forEach((step, index) => records.set(step.record, (index * RECORD_STRIDE) / 4));
+    const slots = loads.length / LOAD_WORDS + 1;
     const changed = [
       this.#input("states", states, STORAGE),
       this.#input("draws", draws, STORAGE),
       this.#input("spans", spans, STORAGE),
-      this.#input("passes", uniforms, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      this.#input("loads", loads, STORAGE),
+      this.#input("records", records, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      this.#reserve("tmem", slots * SLOT_BYTES, STORAGE | GPUBufferUsage.COPY_SRC),
     ].some(Boolean);
     if (changed || !this.group) {
       this.group = this.#group();
     }
     const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(this.tmemBase, 0, this.inputs.tmem, 0, SLOT_BYTES);
     const compute = encoder.beginComputePass();
-    compute.setPipeline(this.pipeline);
-    for (let pass = 0; pass < count; pass += 1) {
-      const [, draws, left, top, right, bottom] = passes.subarray(pass * PASS_WORDS, (pass + 1) * PASS_WORDS);
-      if (draws === 0 || left > right || top > bottom) {
-        continue;
+    steps.forEach((step, index) => {
+      compute.setBindGroup(0, this.group, [index * RECORD_STRIDE]);
+      if (step.load) {
+        compute.setPipeline(this.loadPipeline);
+        compute.dispatchWorkgroups(1);
+      } else {
+        const [, , left, top, right, bottom] = step.record;
+        compute.setPipeline(this.drawPipeline);
+        compute.dispatchWorkgroups(Math.ceil((right - left + 1) / TILE), Math.ceil((bottom - top + 1) / TILE));
       }
-      compute.setBindGroup(0, this.group, [pass * PASS_STRIDE]);
-      compute.dispatchWorkgroups(Math.ceil((right - left + 1) / TILE), Math.ceil((bottom - top + 1) / TILE));
-    }
+    });
     compute.end();
+    encoder.copyBufferToBuffer(this.inputs.tmem, (slots - 1) * SLOT_BYTES, this.tmemBase, 0, SLOT_BYTES);
     this.device.queue.submit([encoder.finish()]);
   }
 
@@ -74,24 +102,34 @@ export class GpuRdp {
     const encoder = this.device.createCommandEncoder();
     encoder.copyBufferToBuffer(this.rdram, 0, this.staging.rdram, 0, this.size);
     encoder.copyBufferToBuffer(this.hidden, 0, this.staging.hidden, 0, this.size * 2);
+    encoder.copyBufferToBuffer(this.tmemBase, 0, this.staging.tmem, 0, SLOT_BYTES);
     this.device.queue.submit([encoder.finish()]);
     const rdram = await this.#read(this.staging.rdram);
     const hidden = new Uint32Array((await this.#read(this.staging.hidden)).buffer);
-    return { rdram, hidden: Uint8Array.from(hidden) };
+    const tmem = new Uint32Array((await this.#read(this.staging.tmem)).buffer);
+    return {
+      rdram,
+      hidden: Uint8Array.from(hidden),
+      tmem: new Uint8Array(Uint16Array.from(tmem).buffer),
+    };
   }
 
   #buffer(size, usage) {
     return this.device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage });
   }
 
-  #input(name, data, usage) {
+  #reserve(name, size, usage) {
     const current = this.inputs[name];
-    let replaced = false;
-    if (!current || current.size < data.byteLength) {
-      current?.destroy();
-      this.inputs[name] = this.#buffer(Math.max(data.byteLength * 2, 256), usage);
-      replaced = true;
+    if (current && current.size >= size) {
+      return false;
     }
+    current?.destroy();
+    this.inputs[name] = this.#buffer(Math.max(size * 2, 256), usage);
+    return true;
+  }
+
+  #input(name, data, usage) {
+    const replaced = this.#reserve(name, data.byteLength, usage);
     if (data.byteLength > 0) {
       this.device.queue.writeBuffer(this.inputs[name], 0, data);
     }
@@ -99,9 +137,10 @@ export class GpuRdp {
   }
 
   #group() {
-    const buffers = [this.rdram, this.hidden, this.inputs.states, this.inputs.draws, this.inputs.spans];
+    const { states, draws, spans, loads, records, tmem } = this.inputs;
+    const buffers = [this.rdram, this.hidden, states, draws, spans, records, loads, tmem];
     const entries = buffers.map((buffer, binding) => ({ binding, resource: { buffer } }));
-    entries.push({ binding: 5, resource: { buffer: this.inputs.passes, size: 32 } });
+    entries[5].resource.size = RECORD_SIZE;
     return this.device.createBindGroup({ layout: this.layout, entries });
   }
 

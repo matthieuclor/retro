@@ -4,7 +4,7 @@ use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
 
 const BLOCK: usize = 64;
 const MAGIC: &[u8; 8] = b"N64RDP04";
-const GPU_MAGIC: &[u8; 8] = b"N64GPU01";
+const GPU_MAGIC: &[u8; 8] = b"N64GPU02";
 const MEMORY: u8 = 1;
 const WORDS: u8 = 2;
 const FIELD: u8 = 3;
@@ -213,6 +213,7 @@ impl Capture {
         let mut bytes = GPU_MAGIC.to_vec();
         put_block(&mut bytes, &self.rdram);
         put_block(&mut bytes, &executor.hidden_bits(self.rdram.len() / 2));
+        put_block(&mut bytes, &executor.state().tmem);
         let mut check = GpuCheck {
             rdram,
             recorder,
@@ -368,6 +369,8 @@ impl GpuCheck {
             &encoded.draws,
             &encoded.spans,
             &encoded.passes,
+            &encoded.loads,
+            &encoded.segments,
         ] {
             put_words(&mut self.bytes, words);
         }
@@ -375,6 +378,7 @@ impl GpuCheck {
         put_runs(&mut self.bytes, &differences(&hidden, &hidden_after, 0));
         put_u32(&mut self.bytes, fnv(after));
         put_u32(&mut self.bytes, fnv(&hidden_after));
+        put_block(&mut self.bytes, &self.executor.state().tmem);
         self.passes += 1;
     }
 }

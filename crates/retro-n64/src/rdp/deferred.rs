@@ -1,5 +1,6 @@
 use super::{
-    Clip, Combine, Image, Modes, Rdp, Rgba, Setup, Tile, framebuffer::Memory, tile, tmem::Load,
+    Clip, Combine, Footprint, Image, Modes, Rdp, Rgba, Setup, Tile, framebuffer::Memory, tile,
+    tmem::Load,
 };
 use crate::rdram::Cells;
 
@@ -46,6 +47,10 @@ impl DrawState {
 
     pub(crate) fn depth_image(&self) -> u32 {
         self.depth_image
+    }
+
+    pub(crate) fn writes(&self) -> [Option<std::ops::Range<usize>>; 2] {
+        Footprint::draw_ranges(self.modes, self.clip, self.color_image, self.depth_image)
     }
 
     pub(crate) fn words(&self) -> Vec<u32> {

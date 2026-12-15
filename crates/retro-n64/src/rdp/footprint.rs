@@ -2,13 +2,14 @@ use std::ops::Range;
 
 use super::{
     ADDRESS_MASK, COPY, DEPTH_COMPARE, DEPTH_UPDATE, FILL, Modes, ONE_CYCLE, TWO_CYCLE, edge::Clip,
-    framebuffer::Image, length, tile,
+    framebuffer::Image, length, tile, tmem::Load,
 };
 
 const SLACK: usize = 16;
 const SPACE: usize = ADDRESS_MASK as usize + 1;
 const LOAD_TLUT: u64 = 0x30;
 const LOAD_BLOCK: u64 = 0x33;
+const LOAD_TILE: u64 = 0x34;
 const EDGE_WORDS: usize = 3;
 const SETUP_CLOCKS: u64 = 16;
 const ROW_CLOCKS: u64 = 1;
@@ -48,6 +49,39 @@ pub struct Footprint {
 }
 
 impl Footprint {
+    pub(crate) fn draw_ranges(
+        modes: Modes,
+        clip: Clip,
+        color_image: Image,
+        depth_image: u32,
+    ) -> [Option<Range<usize>>; 2] {
+        Self {
+            modes,
+            clip,
+            color_image,
+            depth_image,
+            ..Self::default()
+        }
+        .draw()
+    }
+
+    pub(crate) fn load_range(
+        texture_image: tile::Image,
+        kind: Load,
+        word: u64,
+    ) -> Option<Range<usize>> {
+        let command = match kind {
+            Load::Tile => LOAD_TILE,
+            Load::Block => LOAD_BLOCK,
+            Load::Tlut => LOAD_TLUT,
+        };
+        Self {
+            texture_image,
+            ..Self::default()
+        }
+        .load(command, word)
+    }
+
     pub fn push(&mut self, word: u64) -> Option<Effects> {
         if self.remaining == 0 {
             self.header = word;

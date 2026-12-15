@@ -228,7 +228,8 @@ fn writes_gpu_checks_for_fill_batches() {
     assert_eq!(batches, 2);
     assert_eq!(&bytes[..8], GPU_MAGIC);
     assert_eq!(bytes[8..12], 0x400u32.to_le_bytes());
-    let hash = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap());
+    let tail = bytes.len() - 8 - 4 - capture.tmem.len().max(0x1000);
+    let hash = u32::from_le_bytes(bytes[tail..tail + 4].try_into().unwrap());
     assert_eq!(hash, fnv(&expected));
     assert_ne!(fnv(&expected), fnv(&capture.rdram));
 }
