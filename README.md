@@ -213,11 +213,17 @@ cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/capture
 cargo run --release -p retro-n64 --example deferred -- ~/captures/*.rdp
 ```
 
-The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` runs each batch through the software RDP and writes the memory uploads, the encoded batch (draws binned per 8x8 tile), the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. Texture loads run on the GPU too, in one workgroup per group of loads, each load writing a texture memory snapshot that later draws read. Each pixel is shaded by its own invocation, which recomputes what the RDP pipeline carries from the previous pixel; the few states that feed a pixel's result into the next one run each row in order:
+The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` runs each batch through the software RDP and writes the memory uploads, the encoded batch (draws binned per 8x8 tile), the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. RDRAM sits on the GPU as one word per halfword, so 16 and 32-bit pixels are written without read-modify-write atomics. Texture loads run on the GPU too, in one workgroup per group of loads, and a load writes a texture memory snapshot only when a later draw reads it. Each pixel is shaded by its own invocation, which recomputes what the RDP pipeline carries from the previous pixel; the few states that feed a pixel's result into the next one run each row in order:
 
 ```bash
 cargo run --release -p retro-n64 --example gpu_check -- ~/captures/gpu ~/captures/*.rdp
 cd crates/retro-web && npm install && node gpu-check.mjs ~/captures/gpu/*.gpu
+```
+
+`PROFILE=1` adds the GPU time of loads, draws and ordered rows per batch. The GPU lowers its clock while the check reads results back, so `REPEAT=30` also replays each batch 30 times in a row and reports those timings, closer to a running game:
+
+```bash
+REPEAT=30 PROFILE=1 node gpu-check.mjs ~/captures/gpu/*.gpu
 ```
 
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:

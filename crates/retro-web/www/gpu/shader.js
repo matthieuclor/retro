@@ -28,7 +28,7 @@ const SLOPES = [
 
 const table = (values) => values.map((value) => `${value}i`).join(", ");
 
-export const RDP_SHADER = /* wgsl */ `
+const shader = (access, loader) => /* wgsl */ `
 const STATE_WORDS: u32 = ${STATE_WORDS}u;
 const DRAW_WORDS: u32 = ${DRAW_WORDS}u;
 const SPAN_WORDS: u32 = ${SPAN_WORDS}u;
@@ -76,22 +76,12 @@ struct Qword {
 @group(0) @binding(4) var<storage, read> spans: array<u32>;
 @group(0) @binding(5) var<uniform> pass_info: Record;
 @group(0) @binding(6) var<storage, read> loads: array<u32>;
-@group(0) @binding(7) var<storage, read_write> tmem: array<u32>;
+@group(0) @binding(7) var<storage, ${access}> tmem: array<u32>;
 @group(0) @binding(8) var<storage, read> bins: array<u32>;
 
-var<workgroup> work: array<u32, ${TMEM_WORDS}>;
-var<workgroup> owner: array<atomic<u32>, ${TMEM_WORDS}>;
 
 fn rdram_bytes() -> u32 {
-  return arrayLength(&rdram) * 4u;
-}
-
-fn swap16(value: u32) -> u32 {
-  return ((value & 0xFFu) << 8u) | ((value >> 8u) & 0xFFu);
-}
-
-fn swap32(value: u32) -> u32 {
-  return (swap16(value & 0xFFFFu) << 16u) | swap16(value >> 16u);
+  return arrayLength(&rdram) * 2u;
 }
 
 fn signed16(value: i32) -> i32 {
@@ -103,27 +93,31 @@ fn read8(address: u32) -> u32 {
   if (masked >= rdram_bytes()) {
     return 0u;
   }
-  return (atomicLoad(&rdram[masked >> 2u]) >> ((masked & 3u) * 8u)) & 0xFFu;
+  return (atomicLoad(&rdram[masked >> 1u]) >> select(8u, 0u, (masked & 1u) != 0u)) & 0xFFu;
 }
 
-fn store_bits(address: u32, mask: u32, value: u32) {
-  let index = address >> 2u;
-  let shift = (address & 3u) * 8u;
-  atomicAnd(&rdram[index], ~(mask << shift));
-  atomicOr(&rdram[index], (value & mask) << shift);
+fn halfword(address: u32) -> u32 {
+  return atomicLoad(&rdram[address >> 1u]);
+}
+
+fn store8(address: u32, value: u32) {
+  let index = address >> 1u;
+  let shift = select(8u, 0u, (address & 1u) != 0u);
+  atomicAnd(&rdram[index], ~(0xFFu << shift));
+  atomicOr(&rdram[index], (value & 0xFFu) << shift);
 }
 
 fn write8(address: u32, value: u32) {
   let masked = address & ADDRESS_MASK;
   if (masked < rdram_bytes()) {
-    store_bits(masked, 0xFFu, value);
+    store8(masked, value);
   }
 }
 
 fn copy8(address: u32, value: u32) {
   let masked = address & ADDRESS_MASK;
   if (masked < rdram_bytes()) {
-    store_bits(masked, 0xFFu, value);
+    store8(masked, value);
     if ((masked & 1u) != 0u) {
       hidden[masked >> 1u] = CLEAN;
     }
@@ -133,7 +127,7 @@ fn copy8(address: u32, value: u32) {
 fn write16(index: u32, value: u32, bits: u32) {
   let address = (index * 2u) & ADDRESS_MASK;
   if (address + 2u <= rdram_bytes()) {
-    store_bits(address, 0xFFFFu, swap16(value));
+    atomicStore(&rdram[address >> 1u], value & 0xFFFFu);
     hidden[address >> 1u] = bits;
   }
 }
@@ -141,7 +135,8 @@ fn write16(index: u32, value: u32, bits: u32) {
 fn write32(index: u32, value: u32, high: u32, low: u32) {
   let address = (index * 4u) & ADDRESS_MASK;
   if (address + 4u <= rdram_bytes()) {
-    atomicStore(&rdram[address >> 2u], swap32(value));
+    atomicStore(&rdram[address >> 1u], value >> 16u);
+    atomicStore(&rdram[(address >> 1u) + 1u], value & 0xFFFFu);
     hidden[address >> 1u] = high;
     hidden[(address >> 1u) + 1u] = low;
   }
@@ -151,9 +146,14 @@ fn hidden_of(color: u32, bit: u32) -> u32 {
   return select(0u, 3u, (color & bit) != 0u);
 }
 
+var<private> modes: vec2<u32>;
+
+fn use_state(state: u32) {
+  modes = vec2<u32>(states[state], states[state + 1u]);
+}
+
 fn flag(state: u32, bit: u32) -> bool {
-  let word = states[state + (bit >> 5u)];
-  return ((word >> (bit & 31u)) & 1u) != 0u;
+  return ((modes[bit >> 5u] >> (bit & 31u)) & 1u) != 0u;
 }
 
 fn fill(state: u32, pixel: u32) {
@@ -274,32 +274,54 @@ fn divided(state: u32, s: i32, t: i32, w: i32) -> vec2<i32> {
   return vec2<i32>(saturate(coordinates.x), saturate(coordinates.y));
 }
 
-fn tile_word(state: u32, tile: u32, offset: u32) -> u32 {
-  return states[state + TILES + tile * TILE_WORDS + offset];
+struct Axis {
+  clamp: bool,
+  mirror: bool,
+  mask: u32,
+  shift: u32,
+  low: i32,
+  high: i32,
 }
 
-fn axis_shift(state: u32, tile: u32, axis: u32, coordinate: i32) -> i32 {
-  let shift = tile_word(state, tile, axis + 3u);
-  if (shift < 11u) {
-    return signed16(coordinate) >> shift;
+struct TileInfo {
+  format: u32,
+  size: u32,
+  line: u32,
+  address: u32,
+  palette: u32,
+  s: Axis,
+  t: Axis,
+}
+
+fn axis_info(base: u32) -> Axis {
+  return Axis(states[base] != 0u, states[base + 1u] != 0u, states[base + 2u], states[base + 3u], i32(states[base + 4u]), i32(states[base + 5u]));
+}
+
+fn tile_info(state: u32, index: u32) -> TileInfo {
+  let base = state + TILES + index * TILE_WORDS;
+  return TileInfo(states[base], states[base + 1u], states[base + 2u], states[base + 3u], states[base + 4u], axis_info(base + AXIS_S), axis_info(base + AXIS_T));
+}
+
+fn axis_shift(axis: Axis, coordinate: i32) -> i32 {
+  if (axis.shift < 11u) {
+    return signed16(coordinate) >> axis.shift;
   }
-  return signed16(coordinate << (16u - shift));
+  return signed16(coordinate << (16u - axis.shift));
 }
 
-fn axis_relative(state: u32, tile: u32, axis: u32, coordinate: i32) -> i32 {
-  return coordinate - (i32(tile_word(state, tile, axis + 4u)) << 3u);
+fn axis_relative(axis: Axis, coordinate: i32) -> i32 {
+  return coordinate - (axis.low << 3u);
 }
 
-fn axis_mask(state: u32, tile: u32, axis: u32, coordinate: i32) -> i32 {
-  let mask = tile_word(state, tile, axis + 2u);
-  if (mask == 0u) {
+fn axis_mask(axis: Axis, coordinate: i32) -> i32 {
+  if (axis.mask == 0u) {
     return coordinate;
   }
   var mirrored = coordinate;
-  if (tile_word(state, tile, axis + 1u) != 0u) {
-    mirrored = coordinate ^ -((coordinate >> min(mask, 10u)) & 1);
+  if (axis.mirror) {
+    mirrored = coordinate ^ -((coordinate >> min(axis.mask, 10u)) & 1);
   }
-  return mirrored & ((0xFFFF >> (16u - mask)) & 0x3FF);
+  return mirrored & ((0xFFFF >> (16u - axis.mask)) & 0x3FF);
 }
 
 fn tmem_word(slot: u32, index: u32) -> u32 {
@@ -353,12 +375,12 @@ fn replicate(palette: u32, format: u32, size: u32, short: u32, nibble: u32) -> u
 }
 
 fn copy_texels(state: u32, slot: u32, coordinates: vec2<i32>, index: u32) -> Qword {
-  let tile = index & 7u;
-  let tile_format = tile_word(state, tile, 0u);
-  let tile_size = tile_word(state, tile, 1u);
-  let line = i32(tile_word(state, tile, 2u));
-  let address = i32(tile_word(state, tile, 3u));
-  let palette = tile_word(state, tile, 4u);
+  let tile = tile_info(state, index & 7u);
+  let tile_format = tile.format;
+  let tile_size = tile.size;
+  let line = i32(tile.line);
+  let address = i32(tile.address);
+  let palette = tile.palette;
   let tlut = flag(state, 47u);
   var format = tile_format;
   var size = tile_size;
@@ -366,12 +388,12 @@ fn copy_texels(state: u32, slot: u32, coordinates: vec2<i32>, index: u32) -> Qwo
     format = select(RGBA, INTENSITY_ALPHA, flag(state, 46u));
     size = 2u;
   }
-  let s = axis_relative(state, tile, AXIS_S, axis_shift(state, tile, AXIS_S, coordinates.x)) >> 5u;
-  let t = axis_mask(state, tile, AXIS_T, axis_relative(state, tile, AXIS_T, axis_shift(state, tile, AXIS_T, coordinates.y)) >> 5u);
+  let s = axis_relative(tile.s, axis_shift(tile.s, coordinates.x)) >> 5u;
+  let t = axis_mask(tile.t, axis_relative(tile.t, axis_shift(tile.t, coordinates.y)) >> 5u);
   let base = (((line * t) & 0x1FF) + address) << 4u;
   var nibbles: vec4<i32>;
   for (var offset = 0; offset < 4; offset++) {
-    let masked = axis_mask(state, tile, AXIS_S, s + offset);
+    let masked = axis_mask(tile.s, s + offset);
     var scaled = masked;
     if (tile_size == 1u || tile_format == YUV) {
       scaled = masked << 1u;
@@ -571,6 +593,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) gro
     }
     let span = u32(found);
     let state = draws[draw] * STATE_WORDS;
+    use_state(state);
     let cycle = (states[state + 1u] >> 20u) & 3u;
     if (cycle >= COPY) {
       flat_pixel(draw, state, span, cycle, x, y);
@@ -598,6 +621,7 @@ fn sequential_main(@builtin(workgroup_id) group: vec3<u32>) {
       continue;
     }
     let state = draws[draw] * STATE_WORDS;
+    use_state(state);
     let cycle = (states[state + 1u] >> 20u) & 3u;
     let row = row_of(draw, u32(found), y);
     var carry: Carry;
@@ -606,6 +630,15 @@ fn sequential_main(@builtin(workgroup_id) group: vec3<u32>) {
     }
   }
 }
+
+${loader}
+${TEXTURE_WGSL}
+${SHADE_WGSL}
+`;
+
+const LOADER = /* wgsl */ `
+var<workgroup> work: array<u32, ${TMEM_WORDS}>;
+var<workgroup> owner: array<atomic<u32>, ${TMEM_WORDS}>;
 
 struct Store {
   indices: vec4<u32>,
@@ -670,6 +703,21 @@ fn store_targets(load: u32, s: i32, t: i32, qword: Qword) -> Store {
   return result;
 }
 
+fn read_short(address: u32) -> u32 {
+  let masked = address & ADDRESS_MASK;
+  if (masked + 2u > rdram_bytes()) {
+    return 0u;
+  }
+  return halfword(masked);
+}
+
+fn read_word(address: u32) -> u32 {
+  if ((address & 1u) == 0u) {
+    return (read_short(address) << 16u) | read_short(address + 2u);
+  }
+  return (read8(address) << 24u) | (read8(address + 1u) << 16u) | (read8(address + 2u) << 8u) | read8(address + 3u);
+}
+
 fn load_field(load: u32, shift: u32) -> i32 {
   let word = select(loads[load + 10u], loads[load + 11u], shift >= 32u);
   return i32((word >> (shift & 31u)) & 0xFFFu);
@@ -683,9 +731,10 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
     atomicStore(&owner[index], 0u);
   }
   workgroupBarrier();
+  var sequence = 0u;
   for (var number = 0u; number < pass_info.count; number++) {
     let load = (first + number) * LOAD_WORDS;
-    let kind = loads[load];
+    let kind = loads[load] & 0xFFu;
     let image_size = loads[load + 1u];
     let image_width = loads[load + 2u];
     let image_address = loads[load + 3u];
@@ -732,6 +781,7 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
     for (var round = 0u; round < total; round += LOAD_LANES) {
       let q = round + lane;
       let busy = q < total;
+      let tag = sequence + q + 1u;
       var targets: Store;
       if (busy) {
         let row = first_row + i32(q / per_row);
@@ -748,41 +798,36 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
         let st = (signed16(t >> 16u) - (t_low << 3u)) >> coordinate_shift;
         var qword: Qword;
         if (tlut && image_size == 2u && (pointer & 1u) == 0u) {
-          let short = (read8(pointer) << 8u) | read8(pointer + 1u);
+          let short = read_short(pointer);
           qword = Qword((short << 16u) | short, (short << 16u) | short);
         } else {
-          qword = Qword(
-            (read8(pointer) << 24u) | (read8(pointer + 1u) << 16u) | (read8(pointer + 2u) << 8u) | read8(pointer + 3u),
-            (read8(pointer + 4u) << 24u) | (read8(pointer + 5u) << 16u) | (read8(pointer + 6u) << 8u) | read8(pointer + 7u),
-          );
+          qword = Qword(read_word(pointer), read_word(pointer + 4u));
         }
         targets = store_targets(load, ss, st, qword);
         for (var i = 0u; i < 4u; i++) {
-          atomicMax(&owner[targets.indices[i]], q + 1u);
+          atomicMax(&owner[targets.indices[i]], tag);
         }
       }
       workgroupBarrier();
       if (busy) {
         for (var i = 0u; i < 4u; i++) {
-          if (atomicLoad(&owner[targets.indices[i]]) == q + 1u) {
+          if (atomicLoad(&owner[targets.indices[i]]) == tag) {
             work[targets.indices[i]] = targets.values[i];
           }
         }
       }
       workgroupBarrier();
-      if (busy) {
-        for (var i = 0u; i < 4u; i++) {
-          atomicStore(&owner[targets.indices[i]], 0u);
-        }
-      }
-      workgroupBarrier();
     }
-    let slot = (first + number + 1u) * TMEM_WORDS;
-    for (var index = lane; index < TMEM_WORDS; index += LOAD_LANES) {
-      tmem[slot + index] = work[index];
+    sequence += total;
+    if (loads[load] >= 0x100u) {
+      let slot = (first + number + 1u) * TMEM_WORDS;
+      for (var index = lane; index < TMEM_WORDS; index += LOAD_LANES) {
+        tmem[slot + index] = work[index];
+      }
     }
   }
 }
-${TEXTURE_WGSL}
-${SHADE_WGSL}
 `;
+
+export const DRAW_SHADER = shader("read", "");
+export const LOAD_SHADER = shader("read_write", LOADER);

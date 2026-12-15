@@ -4,7 +4,7 @@ import { create, globals } from "webgpu";
 
 Object.assign(globalThis, globals);
 const { GpuRdp } = await import("./www/gpu/rdp.js");
-const { DRAW_WORDS, LOAD_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
+const { DRAW_WORDS, LOAD_WORDS, SPAN_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
 
 const MAGIC = "N64GPU03";
 
@@ -76,7 +76,8 @@ async function check(device, path) {
   const rdram = reader.block().slice();
   const hidden = reader.block().slice();
   const tmem = reader.block().slice();
-  const renderer = new GpuRdp(device, rdram, hidden, tmem);
+  const renderer = new GpuRdp(device, rdram, hidden, tmem, { profile });
+  const timings = { load: 0, draw: 0, sequential: 0 };
   let batches = 0;
   let draws = 0;
   let copies = 0;
@@ -85,6 +86,8 @@ async function check(device, path) {
   let failure = null;
   let gpuTime = 0;
   let dispatches = 0;
+  let pixels = 0;
+  let steady = 0;
   while (!reader.done) {
     const uploads = reader.runs();
     const batch = {
@@ -119,9 +122,28 @@ async function check(device, path) {
       throw new Error(`${path}: batch ${batches}: ${error.message}`);
     }
     const result = await renderer.read();
+    const first = await renderer.timings();
+    if (repeat > 0) {
+      const begun = performance.now();
+      for (let round = 0; round < repeat; round += 1) {
+        renderer.run(batch);
+      }
+      await device.queue.onSubmittedWorkDone();
+      steady += (performance.now() - begun) / repeat;
+      for (const [kind, value] of Object.entries(await renderer.timings())) {
+        timings[kind] += value;
+      }
+    } else {
+      for (const [kind, value] of Object.entries(first)) {
+        timings[kind] += value;
+      }
+    }
     const rdramAt = firstDifference(result.rdram, rdram);
     const hiddenAt = firstDifference(result.hidden, hidden);
     const tmemAt = firstDifference(result.tmem, expectedTmem);
+    if (repeat > 0) {
+      renderer.reset(rdram, hidden, expectedTmem);
+    }
     if (rdramAt < 0 && hiddenAt < 0 && tmemAt < 0) {
       matching += 1;
     } else if (!failure) {
@@ -131,10 +153,20 @@ async function check(device, path) {
     draws += batch.draws.length / DRAW_WORDS;
     loads += batch.loads.length / LOAD_WORDS;
     for (let draw = 0; draw < batch.draws.length; draw += DRAW_WORDS) {
+      const rows = batch.draws[draw + 3];
+      const offset = batch.draws[draw + 4];
+      for (let row = 0; row < rows; row += 1) {
+        const span = (offset + row) * SPAN_WORDS;
+        if (batch.spans[span]) {
+          pixels += Math.abs(batch.spans[span + 1] - batch.spans[span + 2]) + 1;
+        }
+      }
+    }
+    for (let draw = 0; draw < batch.draws.length; draw += DRAW_WORDS) {
       copies += ((batch.states[batch.draws[draw] * STATE_WORDS + 1] >>> 20) & 3) === 2 ? 1 : 0;
     }
   }
-  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches };
+  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches, timings, pixels, steady };
 }
 
 const paths = process.argv.slice(2);
@@ -144,7 +176,11 @@ if (paths.length === 0) {
 }
 const gpu = create([]);
 const adapter = await gpu.requestAdapter();
-const device = await adapter.requestDevice();
+const profile = process.env.PROFILE === "1";
+const repeat = Number(process.env.REPEAT ?? 0);
+const device = await adapter.requestDevice({
+  requiredFeatures: profile ? ["timestamp-query"] : [],
+});
 let failed = false;
 for (const path of paths) {
   const result = await check(device, path);
@@ -152,6 +188,8 @@ for (const path of paths) {
   console.log(
     `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.batches).padEnd(3)} ` +
       `${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch ${(result.dispatches / result.batches).toFixed(0).padStart(5)} dispatches` +
+      ` ${(result.pixels / result.batches / 1000).toFixed(0)}k px` + (profile ? ` load ${(result.timings.load / result.batches).toFixed(2)} draw ${(result.timings.draw / result.batches).toFixed(2)} sequential ${(result.timings.sequential / result.batches).toFixed(2)}` : "") +
+      (repeat > 0 ? ` steady ${(result.steady / result.batches).toFixed(2)} ms` : "") +
       (result.failure ? `  ${result.failure}` : ""),
   );
 }

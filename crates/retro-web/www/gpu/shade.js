@@ -102,9 +102,9 @@ struct Positions {
 
 fn field(state: u32, shift: u32, mask: u32) -> u32 {
   if (shift >= 32u) {
-    return (states[state + 1u] >> (shift - 32u)) & mask;
+    return (modes.y >> (shift - 32u)) & mask;
   }
-  return (states[state] >> shift) & mask;
+  return (modes.x >> shift) & mask;
 }
 
 fn blender_select(state: u32, cycle: u32, input: u32) -> u32 {
@@ -523,7 +523,7 @@ fn read16(index: u32) -> vec2<u32> {
   if (address + 2u > rdram_bytes()) {
     return vec2<u32>(0u);
   }
-  let value = (read8(address) << 8u) | read8(address + 1u);
+  let value = halfword(address);
   var bits = hidden[address >> 1u];
   if (bits == CLEAN) {
     bits = (value & 1u) * 3u;
@@ -536,7 +536,7 @@ fn read32(index: u32) -> u32 {
   if (address + 4u > rdram_bytes()) {
     return 0u;
   }
-  return (read8(address) << 24u) | (read8(address + 1u) << 16u) | (read8(address + 2u) << 8u) | read8(address + 3u);
+  return (halfword(address) << 16u) | halfword(address + 2u);
 }
 
 fn read_color(state: u32, pixel: u32, previous: vec3<i32>) -> Read {
@@ -1053,7 +1053,16 @@ fn two_cycle_level(row: Row, current: vec2<i32>, position: vec3<i32>) -> Level {
   return lod_two(row.state, current, next, below, row.levels);
 }
 
-fn two_cycle_initial(row: Row) -> Next {
+struct Fetch {
+  first: vec2<i32>,
+  tile: u32,
+  second: vec2<i32>,
+  second_tile: u32,
+  cycle: u32,
+  fraction: i32,
+}
+
+fn two_cycle_initial(row: Row) -> Fetch {
   let state = row.state;
   let enabled = flag(state, 48u);
   let detailed = enabled || uses_lod_fraction(state, 0u) || uses_lod_fraction(state, 1u);
@@ -1070,11 +1079,10 @@ fn two_cycle_initial(row: Row) -> Next {
       second = level_second(state, row.tile, level, row.levels);
     }
   }
-  let first = texel_at(state, row.slot, current, tile, 0u, vec4<i32>(0));
-  return Next(first, texel_at(state, row.slot, current, second, 1u, first), fraction);
+  return Fetch(current, tile, current, second, 1u, fraction);
 }
 
-fn two_cycle_next(row: Row, index: i32) -> Next {
+fn two_cycle_next(row: Row, index: i32) -> Fetch {
   let state = row.state;
   let enabled = flag(state, 48u);
   let detailed = enabled || uses_lod_fraction(state, 0u) || uses_lod_fraction(state, 1u);
@@ -1096,8 +1104,7 @@ fn two_cycle_next(row: Row, index: i32) -> Next {
         last = level_tile(state, row.tile, lod_two(state, second, under, beside, row.levels), row.levels);
       }
     }
-    let first = texel_at(state, row.slot, ahead, tile, 0u, vec4<i32>(0));
-    return Next(first, texel_at(state, row.slot, second, last, 0u, first), fraction);
+    return Fetch(ahead, tile, second, last, 0u, fraction);
   }
   var second_tile = (row.tile + 1u) & 7u;
   if (detailed) {
@@ -1108,21 +1115,31 @@ fn two_cycle_next(row: Row, index: i32) -> Next {
       second_tile = level_second(state, row.tile, level, row.levels);
     }
   }
-  let first = texel_at(state, row.slot, ahead, tile, 0u, vec4<i32>(0));
-  return Next(first, texel_at(state, row.slot, ahead, second_tile, 1u, first), fraction);
+  return Fetch(ahead, tile, ahead, second_tile, 1u, fraction);
+}
+
+fn two_cycle_fetch(row: Row, index: i32) -> Fetch {
+  if (index < 0) {
+    return two_cycle_initial(row);
+  }
+  return two_cycle_next(row, index);
+}
+
+fn fetch_texels(row: Row, fetch: Fetch) -> Next {
+  let first = texel_at(row.state, row.slot, fetch.first, fetch.tile, 0u, vec4<i32>(0));
+  return Next(first, texel_at(row.state, row.slot, fetch.second, fetch.second_tile, fetch.cycle, first), fetch.fraction);
 }
 
 fn shade_two(row: Row, index: i32, carry: Carry) -> Carry {
   let state = row.state;
   let x = row.right + index * row.direction;
   let y = row.y;
-  var previous: Next;
-  if (index == 0) {
-    previous = two_cycle_initial(row);
-  } else {
-    previous = two_cycle_next(row, index - 1);
+  var pair: array<Next, 2>;
+  for (var k = 0; k < 2; k++) {
+    pair[k] = fetch_texels(row, two_cycle_fetch(row, index - 1 + k));
   }
-  let next = two_cycle_next(row, index);
+  let previous = pair[0];
+  let next = pair[1];
   let values = values_at(row, index);
   let coverage = coverage_at(row, index);
   let shade = correct_shade(row, values, coverage);
