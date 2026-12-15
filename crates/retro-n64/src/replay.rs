@@ -186,6 +186,14 @@ impl Capture {
     }
 
     pub fn replay(&self, mut field: impl FnMut(Option<Frame>)) -> Vec<u8> {
+        self.run(false, &mut field).0
+    }
+
+    pub fn replay_deferred(&self, mut field: impl FnMut(Option<Frame>)) -> (Vec<u8>, Batches) {
+        self.run(true, &mut field)
+    }
+
+    fn run(&self, deferred: bool, field: &mut dyn FnMut(Option<Frame>)) -> (Vec<u8>, Batches) {
         let mut rdram = Rdram::new(self.rdram.len());
         rdram.whole_mut().copy_from_slice(&self.rdram);
         let state = State {
@@ -194,9 +202,25 @@ impl Capture {
             latches: self.latches.clone(),
         };
         let mut rdp = Rdp::restore(self.hidden.clone(), &state, rdram.cells());
+        let mut executor = rdp.clone();
+        if deferred {
+            rdp.defer();
+        }
+        let mut batches = Batches::default();
+        let mut flush = |rdp: &mut Rdp, rdram: &Rdram| {
+            let batch = rdp.take_batch();
+            if !batch.is_empty() {
+                batches.count += 1;
+                batches.draws += batch.draws();
+                batches.states += batch.states.len();
+                batches.loads += batch.ops.len() - batch.draws();
+                executor.execute(&batch, rdram.cells());
+            }
+        };
         for event in &self.events {
             match event {
                 Event::Memory(runs) => {
+                    flush(&mut rdp, &rdram);
                     let memory = rdram.whole_mut();
                     for (start, data) in runs {
                         let start = *start as usize;
@@ -208,11 +232,23 @@ impl Capture {
                         rdp.push(word, rdram.cells());
                     }
                 }
-                Event::Field(registers) => field(bus::frame_of(*registers, &rdram)),
+                Event::Field(registers) => {
+                    flush(&mut rdp, &rdram);
+                    field(bus::frame_of(*registers, &rdram));
+                }
             }
         }
-        rdram.whole().to_vec()
+        flush(&mut rdp, &rdram);
+        (rdram.whole().to_vec(), batches)
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Batches {
+    pub count: usize,
+    pub draws: usize,
+    pub states: usize,
+    pub loads: usize,
 }
 
 pub(crate) struct Recorder {

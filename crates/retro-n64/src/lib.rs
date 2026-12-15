@@ -24,7 +24,7 @@ pub use frame::Frame;
 pub use pak::{Accessory, ControllerPak, PAK_BYTES, RumblePak};
 use rdp::Rdp;
 pub use recompiler::{EXPORT, Engine, FLOAT, Machine, RSP, Recompiler, RspMachine};
-pub use replay::{Capture, CaptureError, Event};
+pub use replay::{Batches, Capture, CaptureError, Event};
 pub use rom::{ByteOrder, Header, Rom, RomError, VideoStandard};
 pub use rsp::{Rsp, Vector};
 pub use save::{Save, SaveType};

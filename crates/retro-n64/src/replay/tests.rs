@@ -63,11 +63,24 @@ fn replays_a_recorded_session_like_the_live_rdp() {
     let decoded = Capture::decode(&capture.encode()).unwrap();
     let mut frames = Vec::new();
     let rdram = decoded.replay(|frame| frames.push(frame));
+    let mut deferred = Vec::new();
+    let (batched, batches) = decoded.replay_deferred(|frame| deferred.push(frame));
 
     assert_eq!(decoded, capture);
     assert_eq!(decoded.fields(), 3);
     assert_eq!(frames, [first, second, third]);
     assert_eq!(rdram[..16], bus.rdram_mut().whole()[..16]);
+    assert_eq!(deferred, frames);
+    assert_eq!(batched, rdram);
+    assert_eq!(
+        batches,
+        Batches {
+            count: 2,
+            draws: 2,
+            states: 2,
+            loads: 0
+        }
+    );
     assert!(matches!(
         decoded.events.as_slice(),
         [

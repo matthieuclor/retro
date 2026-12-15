@@ -207,6 +207,12 @@ To check a renderer against the software RDP, record an RDP capture: it skips so
 cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/captures/game.rdp
 ```
 
+`deferred` replays captures twice, drawing each primitive at once and then through batches of render states, draws and texture loads executed at each sync point, which is what a GPU renderer receives. Both must leave the same memory:
+
+```bash
+cargo run --release -p retro-n64 --example deferred -- ~/captures/*.rdp
+```
+
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:
 
 ```bash

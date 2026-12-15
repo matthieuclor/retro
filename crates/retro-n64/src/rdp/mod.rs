@@ -2,6 +2,7 @@ mod blender;
 mod combiner;
 mod copy;
 mod coverage;
+mod deferred;
 mod depth;
 mod edge;
 mod footprint;
@@ -14,6 +15,7 @@ mod tmem;
 
 use blender::Shift;
 use combiner::{Combine, Inputs, Rgba};
+pub(crate) use deferred::Batch;
 use edge::{Clip, Setup};
 pub(crate) use footprint::{Effects, Footprint};
 use framebuffer::{Image, Read};
@@ -158,6 +160,7 @@ pub struct Rdp {
     min_level: i32,
     last: Vec<u64>,
     tile_words: [[u64; 2]; 8],
+    batch: Option<Batch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -239,7 +242,7 @@ impl Rdp {
         let words = &pending[..std::mem::take(&mut self.count)];
         let field = |shift: u32, mask: u64| ((word >> shift) & mask) as i32;
         match command {
-            0x08..=0x0F => self.draw(&Setup::triangle(words), rdram),
+            0x08..=0x0F => self.submit(&Setup::triangle(words), rdram),
             0x24 | 0x25 | 0x36 => {
                 let inclusive = matches!(self.modes.cycle_type(), COPY | FILL);
                 let setup = if command == 0x36 {
@@ -247,7 +250,7 @@ impl Rdp {
                 } else {
                     Setup::texture_rectangle(words, inclusive, command == 0x25)
                 };
-                self.draw(&setup, rdram);
+                self.submit(&setup, rdram);
             }
             0x2A => {
                 self.key_width[1] = field(44, 0xFFF);
@@ -282,11 +285,7 @@ impl Rdp {
                     _ => Load::Tile,
                 };
                 self.tiles[index].resize(word);
-                let mut hidden = std::mem::take(&mut self.hidden);
-                let memory = framebuffer::Memory::new(rdram, &mut hidden);
-                self.tmem
-                    .load(&memory, &self.texture_image, &self.tiles[index], kind, word);
-                self.hidden = hidden;
+                self.submit_load(rdram, index, kind, word);
             }
             0x32 => self.tiles[((word >> 24) & 7) as usize].resize(word),
             0x35 => self.tiles[((word >> 24) & 7) as usize].set(word),
