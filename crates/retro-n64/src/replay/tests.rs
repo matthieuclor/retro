@@ -235,6 +235,46 @@ fn writes_gpu_checks_for_fill_batches() {
 }
 
 #[test]
+fn writes_the_scan_of_each_field() {
+    let mut registers = [0; 16];
+    registers[0] = 2;
+    registers[1] = 0x100;
+    registers[9] = 1;
+    registers[10] = 2;
+    registers[12] = 0x400;
+    registers[13] = 0x400;
+    let capture = Capture {
+        rdram: vec![0; 0x400],
+        events: vec![Event::Field(registers)],
+        ..Capture::default()
+    };
+
+    let (bytes, batches) = capture.gpu_check();
+
+    let words: Vec<u32> = bytes[bytes.len() - 44..]
+        .chunks(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+    assert_eq!(batches, 0);
+    assert_eq!(
+        words,
+        [
+            1,
+            1,
+            1,
+            2,
+            0x100,
+            0,
+            0,
+            0x400,
+            0,
+            0x400,
+            fnv(&[0, 0, 0, 0xFF])
+        ]
+    );
+}
+
+#[test]
 fn merges_adjacent_changed_blocks() {
     let before = vec![0; BLOCK * 4];
     let mut after = before.clone();

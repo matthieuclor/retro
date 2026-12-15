@@ -38,6 +38,20 @@ pub struct Scan {
 }
 
 impl Scan {
+    pub fn words(&self) -> [u32; 9] {
+        [
+            self.width as u32,
+            self.height as u32,
+            self.bytes as u32,
+            self.origin as u32,
+            self.line as u32,
+            self.x.0,
+            self.x.1,
+            self.y.0,
+            self.y.1,
+        ]
+    }
+
     pub fn range(&self) -> std::ops::Range<usize> {
         self.origin..self.end
     }
@@ -366,7 +380,15 @@ mod tests {
         ];
 
         let frame = scanned(&registers, &rdram).unwrap();
+        let mut vi = Vi::default();
+        for (index, value) in registers {
+            vi.write(index, value);
+        }
 
+        assert_eq!(
+            vi.scan().unwrap().words(),
+            [2, 2, 4, 4, 3, 0x400, 0x400, 0, 0x800]
+        );
         assert_eq!((frame.width, frame.height), (2, 2));
         assert_eq!(
             frame.pixels,

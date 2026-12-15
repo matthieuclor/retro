@@ -167,6 +167,27 @@ pub struct Span {
     pub values: [i32; ATTRIBUTES],
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub start: i32,
+    pub middle: i32,
+    pub close: i32,
+    pub far: i32,
+    pub high_limit: i32,
+    pub low_limit: i32,
+    pub anchor: usize,
+    pub right: i32,
+    pub right_step: i32,
+    pub left: i32,
+    pub left_step: i32,
+    pub low_left: i32,
+    pub low_step: i32,
+    pub values: [i32; ATTRIBUTES],
+    pub de: [i32; ATTRIBUTES],
+    pub difference: [i32; ATTRIBUTES],
+    pub step_x: [i32; ATTRIBUTES],
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Primitive {
     pub flip: bool,
@@ -180,6 +201,7 @@ pub struct Primitive {
     pub correct_y: [i32; ATTRIBUTES],
     pub texture_dy: [i32; 3],
     pub depth_slope: i32,
+    pub edges: Edges,
 }
 
 fn clip_x(x: i32, low: i32, high: i32) -> (i32, bool, bool) {
@@ -232,8 +254,12 @@ pub fn walk(setup: &Setup, clip: &Clip, copy: bool) -> Primitive {
         ..Primitive::default()
     };
     let offset = major_negative == flip;
-    let mut difference = [0; ATTRIBUTES];
-    let mut step_x = [0; ATTRIBUTES];
+    let mut edges = Edges {
+        anchor: if offset { 3 } else { 0 },
+        values: attributes.map(|attribute| attribute.value),
+        de: attributes.map(|attribute| attribute.de),
+        ..Edges::default()
+    };
     for (index, attribute) in attributes.iter().enumerate() {
         let (shift, bits) = if index == DEPTH { (10, 22) } else { (14, 13) };
         let step = if index == DEPTH {
@@ -245,11 +271,11 @@ pub fn walk(setup: &Setup, clip: &Clip, copy: bool) -> Primitive {
         primitive.correct_x[index] = sign_extend(step >> shift, bits);
         primitive.correct_y[index] = sign_extend(attribute.dy >> shift, bits);
         if !copy {
-            step_x[index] = (attribute.dx >> 8) & !1;
+            edges.step_x[index] = (attribute.dx >> 8) & !1;
         }
         if offset {
             let (de, dy) = (attribute.de & !0x1FF, attribute.dy & !0x1FF);
-            difference[index] = de
+            edges.difference[index] = de
                 .wrapping_sub(de >> 2)
                 .wrapping_sub(dy)
                 .wrapping_add(dy >> 2);
@@ -276,20 +302,34 @@ pub fn walk(setup: &Setup, clip: &Clip, copy: bool) -> Primitive {
     primitive.first = high_limit >> 2;
     primitive.last = low_limit >> 2;
     let (clip_low, clip_high) = (clip.left << 1, clip.right << 1);
-    let sign = |value: i32| sign_extend(value, 28);
+    let sign = |value: i32| sign_extend(value, 28) & !1;
     let slope = |value: i32| (sign_extend(value, 30) >> 2) & !1;
-    let mut right = sign(setup.major_x) & !1;
-    let mut left = sign(setup.middle_x) & !1;
-    let right_step = slope(setup.major_slope);
-    let mut left_step = slope(setup.middle_slope);
-    let mut values = attributes.map(|attribute| attribute.value);
-    let anchor = if offset { 3 } else { 0 };
+    edges.start = high & !3;
+    edges.middle = middle;
+    edges.close = close;
+    edges.far = far;
+    edges.high_limit = high_limit;
+    edges.low_limit = low_limit;
+    edges.right = sign(setup.major_x);
+    edges.right_step = slope(setup.major_slope);
+    edges.left = sign(setup.middle_x);
+    edges.left_step = slope(setup.middle_slope);
+    edges.low_left = sign(setup.low_x);
+    edges.low_step = slope(setup.low_slope);
+    primitive.edges = edges;
+    let mut right = edges.right;
+    let mut left = edges.left;
+    let right_step = edges.right_step;
+    let mut left_step = edges.left_step;
+    let mut values = edges.values;
+    let anchor = edges.anchor;
+    let (difference, step_x) = (edges.difference, edges.step_x);
     let mut span = Span::default();
     let (mut all_over, mut all_under, mut all_invalid) = (true, true, true);
-    for line in (high & !3)..=far {
+    for line in edges.start..=far {
         if line == middle {
-            left = sign(setup.low_x) & !1;
-            left_step = slope(setup.low_slope);
+            left = edges.low_left;
+            left_step = edges.low_step;
         }
         let sub = (line & 3) as usize;
         if line >= close {

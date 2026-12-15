@@ -20,6 +20,10 @@ pub(crate) fn frame_of(registers: [u32; 16], rdram: &Rdram) -> Option<Frame> {
     Vi::with_registers(registers).frame(rdram)
 }
 
+pub(crate) fn scan_of(registers: [u32; 16]) -> Option<vi::Scan> {
+    Vi::with_registers(registers).scan()
+}
+
 use ai::Ai;
 use dp::Dp;
 use map::{Target, decode};

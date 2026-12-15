@@ -213,7 +213,7 @@ cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/capture
 cargo run --release -p retro-n64 --example deferred -- ~/captures/*.rdp
 ```
 
-The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` runs each batch through the software RDP and writes the memory uploads, the encoded batch (draws binned per 8x8 tile), the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. RDRAM sits on the GPU as one word per halfword, so 16 and 32-bit pixels are written without read-modify-write atomics. Texture loads run on the GPU too, in one workgroup per group of loads, and a load writes a texture memory snapshot only when a later draw reads it. Each pixel is shaded by its own invocation, which recomputes what the RDP pipeline carries from the previous pixel; the few states that feed a pixel's result into the next one run each row in order:
+The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` runs each batch through the software RDP and writes the memory uploads, the encoded batch (draws binned per 8x8 tile, each carrying its edge setup so the shaders walk any row on their own), the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. RDRAM sits on the GPU as one word per halfword, so 16 and 32-bit pixels are written without read-modify-write atomics. Texture loads run on the GPU too, in one workgroup per group of loads, and a load writes a texture memory snapshot only when a later draw reads it. Each pixel is shaded by its own invocation, which recomputes what the RDP pipeline carries from the previous pixel; the few states that feed a pixel's result into the next one run each row in order:
 
 ```bash
 cargo run --release -p retro-n64 --example gpu_check -- ~/captures/gpu ~/captures/*.rdp
@@ -224,6 +224,12 @@ cd crates/retro-web && npm install && node gpu-check.mjs ~/captures/gpu/*.gpu
 
 ```bash
 REPEAT=30 PROFILE=1 node gpu-check.mjs ~/captures/gpu/*.gpu
+```
+
+`GpuRdp` also renders at 2, 4 or 8 times the native resolution, picked with `setScale` while a game runs. The native RDRAM is still rendered and checked byte for byte, since games read their own framebuffers back. Each RDRAM halfword gets one sample per upscaled pixel in a separate buffer, where triangles are walked again at the higher resolution while fill and copy rectangles repeat their native pixel. The video interface scans the framebuffer out on the GPU too, from the native or the upscaled samples, and the check compares every field with the one the Rust video interface shows. `SCALE=4` renders the upscaled samples during the check, and `DUMP=<dir>` writes the last field of each capture as PNG files, native and upscaled:
+
+```bash
+SCALE=4 DUMP=/tmp/frames node gpu-check.mjs ~/captures/gpu/*.gpu
 ```
 
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:

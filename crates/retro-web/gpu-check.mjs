@@ -1,12 +1,15 @@
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { create, globals } from "webgpu";
 
 Object.assign(globalThis, globals);
 const { GpuRdp } = await import("./www/gpu/rdp.js");
-const { DRAW_WORDS, LOAD_WORDS, SPAN_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
+const { GpuVi } = await import("./www/gpu/vi.js");
+const { DRAW_WORDS, LOAD_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
 
-const MAGIC = "N64GPU03";
+const MAGIC = "N64GPU05";
+const FIELD_RECORD = 1;
 
 class Reader {
   constructor(bytes) {
@@ -67,6 +70,69 @@ function firstDifference(actual, expected) {
   return -1;
 }
 
+function png(width, height, rgb) {
+  const chunk = (type, data) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(data.length, 0);
+    header.write(type, 4, "ascii");
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(Buffer.concat([header.subarray(4), data])), 0);
+    return Buffer.concat([header, data, tail]);
+  };
+  const info = Buffer.alloc(13);
+  info.writeUInt32BE(width, 0);
+  info.writeUInt32BE(height, 4);
+  info[8] = 8;
+  info[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    rgb.copy(raw, y * (width * 3 + 1) + 1, y * width * 3, (y + 1) * width * 3);
+  }
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([signature, chunk("IHDR", info), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+async function scanout(device, vi, memory, scan) {
+  const width = scan[0] * memory.scale;
+  const height = scan[1] * memory.scale;
+  const texture = device.createTexture({
+    size: [width, height],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const row = Math.ceil((width * 4) / 256) * 256;
+  const staging = device.createBuffer({ size: row * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder();
+  vi.render(encoder, texture.createView(), memory, scan);
+  encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: row }, [width, height]);
+  device.queue.submit([encoder.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const mapped = new Uint8Array(staging.getMappedRange());
+  const pixels = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    pixels.set(mapped.subarray(y * row, y * row + width * 4), y * width * 4);
+  }
+  staging.unmap();
+  staging.destroy();
+  texture.destroy();
+  return { width, height, pixels };
+}
+
+async function dump(device, vi, renderer, scan, name) {
+  await mkdir(dumps, { recursive: true });
+  for (const [label, memory] of [["native", renderer.nativeScanout()], [`x${renderer.scale}`, renderer.scanout()]]) {
+    if (label === "x1") continue;
+    const { width, height, pixels } = await scanout(device, vi, memory, scan);
+    const rgb = Buffer.alloc(width * height * 3);
+    for (let index = 0; index < width * height; index += 1) {
+      rgb[index * 3] = pixels[index * 4];
+      rgb[index * 3 + 1] = pixels[index * 4 + 1];
+      rgb[index * 3 + 2] = pixels[index * 4 + 2];
+    }
+    await writeFile(join(dumps, `${name}-${label}.png`), png(width, height, rgb));
+  }
+}
+
 async function check(device, path) {
   const reader = new Reader(new Uint8Array(await readFile(path)));
   if (new TextDecoder().decode(reader.bytes.subarray(0, 8)) !== MAGIC) {
@@ -76,8 +142,12 @@ async function check(device, path) {
   const rdram = reader.block().slice();
   const hidden = reader.block().slice();
   const tmem = reader.block().slice();
-  const renderer = new GpuRdp(device, rdram, hidden, tmem, { profile });
-  const timings = { load: 0, draw: 0, sequential: 0 };
+  const renderer = new GpuRdp(device, rdram, hidden, tmem, { profile, scale });
+  const vi = new GpuVi(device, "rgba8unorm");
+  const timings = { load: 0, draw: 0, sequential: 0, upscaled: 0 };
+  let last = null;
+  let fields = 0;
+  let fieldsMatching = 0;
   let batches = 0;
   let draws = 0;
   let copies = 0;
@@ -86,14 +156,23 @@ async function check(device, path) {
   let failure = null;
   let gpuTime = 0;
   let dispatches = 0;
-  let pixels = 0;
   let steady = 0;
   while (!reader.done) {
+    if (reader.u32() === FIELD_RECORD) {
+      const scan = new Uint32Array(Array.from({ length: 9 }, () => reader.u32()));
+      const expected = reader.u32();
+      if (scan[0] > 0) {
+        const { pixels } = await scanout(device, vi, renderer.nativeScanout(), scan);
+        fields += 1;
+        fieldsMatching += fnv(pixels) === expected ? 1 : 0;
+        last = scan;
+      }
+      continue;
+    }
     const uploads = reader.runs();
     const batch = {
       states: reader.words(),
       draws: reader.words(),
-      spans: reader.words(),
       passes: reader.words(),
       loads: reader.words(),
       segments: reader.words(),
@@ -153,20 +232,13 @@ async function check(device, path) {
     draws += batch.draws.length / DRAW_WORDS;
     loads += batch.loads.length / LOAD_WORDS;
     for (let draw = 0; draw < batch.draws.length; draw += DRAW_WORDS) {
-      const rows = batch.draws[draw + 3];
-      const offset = batch.draws[draw + 4];
-      for (let row = 0; row < rows; row += 1) {
-        const span = (offset + row) * SPAN_WORDS;
-        if (batch.spans[span]) {
-          pixels += Math.abs(batch.spans[span + 1] - batch.spans[span + 2]) + 1;
-        }
-      }
-    }
-    for (let draw = 0; draw < batch.draws.length; draw += DRAW_WORDS) {
       copies += ((batch.states[batch.draws[draw] * STATE_WORDS + 1] >>> 20) & 3) === 2 ? 1 : 0;
     }
   }
-  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches, timings, pixels, steady };
+  if (dumps && last) {
+    await dump(device, vi, renderer, last, basename(path, ".gpu"));
+  }
+  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches, timings, steady, fields, fieldsMatching };
 }
 
 const paths = process.argv.slice(2);
@@ -178,17 +250,23 @@ const gpu = create([]);
 const adapter = await gpu.requestAdapter();
 const profile = process.env.PROFILE === "1";
 const repeat = Number(process.env.REPEAT ?? 0);
+const scale = Number(process.env.SCALE ?? 1);
+const dumps = process.env.DUMP;
 const device = await adapter.requestDevice({
   requiredFeatures: profile ? ["timestamp-query"] : [],
+  requiredLimits: {
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    maxBufferSize: adapter.limits.maxBufferSize,
+  },
 });
 let failed = false;
 for (const path of paths) {
   const result = await check(device, path);
-  failed ||= result.matching !== result.batches;
+  failed ||= result.matching !== result.batches || result.fieldsMatching !== result.fields;
   console.log(
     `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.batches).padEnd(3)} ` +
-      `${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch ${(result.dispatches / result.batches).toFixed(0).padStart(5)} dispatches` +
-      ` ${(result.pixels / result.batches / 1000).toFixed(0)}k px` + (profile ? ` load ${(result.timings.load / result.batches).toFixed(2)} draw ${(result.timings.draw / result.batches).toFixed(2)} sequential ${(result.timings.sequential / result.batches).toFixed(2)}` : "") +
+      `${String(result.fieldsMatching).padStart(3)}/${String(result.fields).padEnd(3)} fields ${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch ${(result.dispatches / result.batches).toFixed(0).padStart(5)} dispatches` +
+      (profile ? ` load ${(result.timings.load / result.batches).toFixed(2)} draw ${(result.timings.draw / result.batches).toFixed(2)} sequential ${(result.timings.sequential / result.batches).toFixed(2)}` + (scale > 1 ? ` upscaled ${(result.timings.upscaled / result.batches).toFixed(2)}` : "") : "") +
       (repeat > 0 ? ` steady ${(result.steady / result.batches).toFixed(2)} ms` : "") +
       (result.failure ? `  ${result.failure}` : ""),
   );

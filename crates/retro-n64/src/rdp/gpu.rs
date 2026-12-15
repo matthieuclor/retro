@@ -3,13 +3,12 @@ use std::ops::Range;
 use super::{
     COPY, Footprint,
     deferred::{Batch, DrawState, Op, STATE_WORDS},
-    edge::{self, ATTRIBUTES, Primitive},
+    edge::{self, Primitive},
     tile::{self, Tile},
     tmem::Load,
 };
 
-pub const DRAW_WORDS: usize = 36;
-pub const SPAN_WORDS: usize = 24;
+pub const DRAW_WORDS: usize = 78;
 pub const PASS_WORDS: usize = 8;
 pub const BIN_SIZE: u32 = 8;
 pub const LOAD_WORDS: usize = 12;
@@ -19,7 +18,6 @@ pub const SEGMENT_WORDS: usize = 4;
 pub struct GpuBatch {
     pub states: Vec<u32>,
     pub draws: Vec<u32>,
-    pub spans: Vec<u32>,
     pub passes: Vec<u32>,
     pub loads: Vec<u32>,
     pub segments: Vec<u32>,
@@ -192,13 +190,13 @@ fn encode_draw(
     primitive: &Primitive,
 ) -> Option<[u32; 4]> {
     let rows = (primitive.last - primitive.first + 1).max(0);
-    let offset = (gpu.spans.len() / SPAN_WORDS) as u32;
+    let edges = &primitive.edges;
     let mut draw = vec![
         state as u32,
         u32::from(primitive.flip),
         primitive.first as u32,
         rows as u32,
-        offset,
+        edges.anchor as u32,
         primitive.tile as u32,
         primitive.levels,
         primitive.depth_slope as u32,
@@ -208,6 +206,24 @@ fn encode_draw(
     draw.extend(primitive.correct_y.map(|value| value as u32));
     draw.extend(primitive.texture_dy.map(|value| value as u32));
     draw.push(slot);
+    draw.extend(
+        [
+            edges.start,
+            edges.middle,
+            edges.high_limit,
+            edges.low_limit,
+            edges.right,
+            edges.right_step,
+            edges.left,
+            edges.left_step,
+            edges.low_left,
+            edges.low_step,
+        ]
+        .map(|value| value as u32),
+    );
+    for values in [edges.values, edges.de, edges.difference, edges.step_x] {
+        draw.extend(values.map(|value| value as u32));
+    }
     debug_assert_eq!(draw.len(), DRAW_WORDS);
     gpu.draws.extend(draw);
     let before = i32::from(copy);
@@ -217,21 +233,7 @@ fn encode_draw(
             .spans
             .iter()
             .find(|span| span.y == y && span.valid);
-        let mut words = [0; SPAN_WORDS];
         if let Some(span) = span {
-            let invalid = span
-                .invalid
-                .iter()
-                .enumerate()
-                .fold(0, |bits, (index, &flag)| bits | (u32::from(flag) << index));
-            words[0] = 1;
-            words[1] = span.left as u32;
-            words[2] = span.right as u32;
-            words[3] = span.unclipped as u32;
-            words[4..8].copy_from_slice(&span.major.map(|value| value as u32));
-            words[8..12].copy_from_slice(&span.minor.map(|value| value as u32));
-            words[12] = invalid;
-            words[13..13 + ATTRIBUTES].copy_from_slice(&span.values.map(|value| value as u32));
             let (low, high) = (
                 span.left.min(span.right) - before,
                 span.left.max(span.right),
@@ -251,7 +253,6 @@ fn encode_draw(
                 ]
             }));
         }
-        gpu.spans.extend(words);
     }
     bounds
 }

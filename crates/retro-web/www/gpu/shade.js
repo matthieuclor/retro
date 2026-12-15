@@ -37,7 +37,7 @@ struct Inputs {
 struct Row {
   draw: u32,
   state: u32,
-  span: u32,
+  span: Span,
   slot: u32,
   y: i32,
   right: i32,
@@ -389,13 +389,13 @@ fn dither_at(state: u32, cycle: u32, x: i32, y: i32) -> Dither {
   return Dither(color, alpha, noise_value);
 }
 
-fn coverage_mask(span: u32, flip: bool, x: i32) -> u32 {
-  let left = i32(spans[span + 1u]);
-  let right = i32(spans[span + 2u]);
+fn coverage_mask(span: Span, flip: bool, x: i32) -> u32 {
+  let left = span.left;
+  let right = span.right;
   let start = select(left, right, flip);
   let end = select(right, left, flip);
   var mask = 0xFFu;
-  let invalid = spans[span + 12u];
+  let invalid = span.invalid;
   for (var line = 0u; line < 4u; line++) {
     let bits = 0x0Au >> (line & 1u);
     let shift = select(0u, 4u, line < 2u);
@@ -404,8 +404,8 @@ fn coverage_mask(span: u32, flip: bool, x: i32) -> u32 {
       mask &= ~shifted;
       continue;
     }
-    let major = i32(spans[span + 4u + line]);
-    let minor = i32(spans[span + 8u + line]);
+    let major = span.major[line];
+    let minor = span.minor[line];
     let major_pixel = major >> 3u;
     let minor_pixel = minor >> 3u;
     var first = minor_pixel;
@@ -524,7 +524,7 @@ fn read16(index: u32) -> vec2<u32> {
     return vec2<u32>(0u);
   }
   let value = halfword(address);
-  var bits = hidden[address >> 1u];
+  var bits = hidden_at(address);
   if (bits == CLEAN) {
     bits = (value & 1u) * 3u;
   }
@@ -946,9 +946,6 @@ fn signals_shifted(row: Row, index: i32) -> Signals {
   return Signals(long, row.span_length == 7, row.span_length == 6, index + 1 == row.length, index + 2 == row.length, index == row.length);
 }
 
-fn pixel_of(state: u32, x: i32, y: i32) -> u32 {
-  return u32(i32(states[state + 9u]) * y + x);
-}
 
 fn coverage_at(row: Row, index: i32) -> Coverage {
   if (index > row.length) {
@@ -1192,7 +1189,7 @@ fn shade_two(row: Row, index: i32, carry: Carry) -> Carry {
   return Carry(combined, read, latches.past_slope);
 }
 
-fn row_of(draw: u32, span: u32, y: i32) -> Row {
+fn row_of(draw: u32, span: Span, y: i32, step: i32) -> Row {
   var row: Row;
   let state = draws[draw] * STATE_WORDS;
   row.draw = draw;
@@ -1202,16 +1199,16 @@ fn row_of(draw: u32, span: u32, y: i32) -> Row {
   row.y = y;
   let flip = draws[draw + 1u] != 0u;
   row.direction = select(-1, 1, flip);
-  let left = i32(spans[span + 1u]);
-  let right = i32(spans[span + 2u]);
-  let unclipped = i32(spans[span + 3u]);
+  let left = span.left;
+  let right = span.right;
+  let unclipped = span.unclipped;
   row.right = right;
   for (var channel = 0u; channel < 8u; channel++) {
-    let step = i32(draws[draw + 8u + channel]);
+    let step = i32(draws[draw + 8u + channel]) >> SHIFT;
     row.step[channel] = select(-step, step, flip);
-    row.correct_x[channel] = i32(draws[draw + 16u + channel]);
-    row.correct_y[channel] = i32(draws[draw + 24u + channel]);
-    row.values[channel] = i32(spans[span + 13u + channel]);
+    row.correct_x[channel] = i32(draws[draw + 16u + channel]) >> SHIFT;
+    row.correct_y[channel] = i32(draws[draw + 24u + channel]) >> SHIFT;
+    row.values[channel] = span.values[channel];
   }
   row.slope = draws[draw + 7u];
   if (flag(state, 2u)) {
@@ -1228,21 +1225,19 @@ fn row_of(draw: u32, span: u32, y: i32) -> Row {
     row.length = left - right;
     skipped = right - unclipped;
   }
-  skipped &= 0xFFF;
+  skipped &= (0x1000 << SHIFT) - 1;
   for (var channel = 0u; channel < 8u; channel++) {
     row.values[channel] = row.values[channel] + row.step[channel] * skipped;
   }
   row.span_length = row.length + skipped;
-  let first = i32(draws[draw + 2u]);
-  let rows = i32(draws[draw + 3u]);
-  let next = span + SPAN_WORDS;
-  row.following = y + 1 < first + rows && spans[next] != 0u;
-  if (row.following) {
-    row.start = vec3<i32>(i32(spans[next + 18u]), i32(spans[next + 19u]), i32(spans[next + 20u]));
+  if (step + 3 > row.length) {
+    let next = span_of(draw, y + 1, SHIFT);
+    row.following = next.valid;
+    row.start = vec3<i32>(next.values[TEXTURE], next.values[TEXTURE + 1u], next.values[TEXTURE + 2u]);
   }
   row.tile = draws[draw + 5u];
   row.levels = draws[draw + 6u];
-  row.below = vec3<i32>(i32(draws[draw + 32u]), i32(draws[draw + 33u]), i32(draws[draw + 34u]));
+  row.below = vec3<i32>(i32(draws[draw + 32u]), i32(draws[draw + 33u]), i32(draws[draw + 34u])) >> vec3<u32>(SHIFT);
   return row;
 }
 `;

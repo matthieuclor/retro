@@ -91,14 +91,13 @@ fn hoists_loads_until_one_reads_a_drawn_image() {
 }
 
 #[test]
-fn encodes_draws_spans_and_passes() {
+fn encodes_draws_edges_and_passes() {
     let batch = record(&COMMANDS);
 
     let gpu = batch.encode();
 
     assert_eq!(gpu.states.len(), batch.states.len() * STATE_WORDS);
     assert_eq!(gpu.draws.len(), 3 * DRAW_WORDS);
-    assert_eq!(gpu.spans.len() % SPAN_WORDS, 0);
     assert_eq!(
         gpu.passes,
         vec![0, 2, 1, 0, 3, 1, 0, 0, 2, 1, 1, 1, 2, 2, 0, 3]
@@ -107,13 +106,11 @@ fn encodes_draws_spans_and_passes() {
     assert_eq!(gpu.segments, vec![0, 0, 0, 2]);
     assert!(gpu.loads.is_empty());
     let clipped = &gpu.draws[DRAW_WORDS..2 * DRAW_WORDS];
-    let first = clipped[4] as usize * SPAN_WORDS;
     let rows = clipped[3] as usize;
     assert!(rows > 0);
-    assert!(
-        gpu.spans[first..first + rows * SPAN_WORDS]
-            .chunks(SPAN_WORDS)
-            .all(|span| span[0] == 0)
+    assert_eq!(
+        clipped[36..46],
+        [0, 7, 0, 7, 20 << 16, 0, 25 << 16, 0, 25 << 16, 0]
     );
     let state = gpu.draws[0] as usize * STATE_WORDS;
     assert_eq!(gpu.states[state + 8], 0x100);

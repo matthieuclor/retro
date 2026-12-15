@@ -4,7 +4,9 @@ use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
 
 const BLOCK: usize = 64;
 const MAGIC: &[u8; 8] = b"N64RDP04";
-const GPU_MAGIC: &[u8; 8] = b"N64GPU03";
+const GPU_MAGIC: &[u8; 8] = b"N64GPU05";
+const BATCH_RECORD: u32 = 0;
+const FIELD_RECORD: u32 = 1;
 const MEMORY: u8 = 1;
 const WORDS: u8 = 2;
 const FIELD: u8 = 3;
@@ -238,7 +240,7 @@ impl Capture {
                         check.recorder.push(word, check.rdram.cells());
                     }
                 }
-                Event::Field(_) => check.flush(),
+                Event::Field(registers) => check.field(*registers),
             }
         }
         check.flush();
@@ -362,11 +364,11 @@ impl GpuCheck {
         let after = self.rdram.whole();
         let hidden_after = self.executor.hidden_bits(halves);
         let encoded = batch.encode();
+        put_u32(&mut self.bytes, BATCH_RECORD);
         put_runs(&mut self.bytes, &std::mem::take(&mut self.uploads));
         for words in [
             &encoded.states,
             &encoded.draws,
-            &encoded.spans,
             &encoded.passes,
             &encoded.loads,
             &encoded.segments,
@@ -380,6 +382,18 @@ impl GpuCheck {
         put_u32(&mut self.bytes, fnv(&hidden_after));
         put_block(&mut self.bytes, &self.executor.state().tmem);
         self.passes += 1;
+    }
+
+    fn field(&mut self, registers: [u32; 16]) {
+        self.flush();
+        put_u32(&mut self.bytes, FIELD_RECORD);
+        let words = bus::scan_of(registers).map_or([0; 9], |scan| scan.words());
+        words
+            .iter()
+            .for_each(|word| put_u32(&mut self.bytes, *word));
+        let pixels =
+            bus::frame_of(registers, &self.rdram).map_or_else(Vec::new, |frame| frame.pixels);
+        put_u32(&mut self.bytes, fnv(&pixels));
     }
 }
 

@@ -2,8 +2,8 @@ import { SHADE_WGSL } from "./shade.js";
 import { TEXTURE_WGSL } from "./texture.js";
 
 export const STATE_WORDS = 204;
-export const DRAW_WORDS = 36;
-export const SPAN_WORDS = 24;
+export const DRAW_WORDS = 78;
+export const DRAW_SLOT = 35;
 export const PASS_WORDS = 8;
 export const LOAD_WORDS = 12;
 export const SEGMENT_WORDS = 4;
@@ -28,64 +28,9 @@ const SLOPES = [
 
 const table = (values) => values.map((value) => `${value}i`).join(", ");
 
-const shader = (access, loader) => /* wgsl */ `
-const STATE_WORDS: u32 = ${STATE_WORDS}u;
-const DRAW_WORDS: u32 = ${DRAW_WORDS}u;
-const SPAN_WORDS: u32 = ${SPAN_WORDS}u;
-const LOAD_WORDS: u32 = ${LOAD_WORDS}u;
-const TMEM_WORDS: u32 = ${TMEM_WORDS}u;
-const LOAD_LANES: u32 = ${LOAD_LANES}u;
-const ADDRESS_MASK: u32 = 0xFFFFFFu;
-const CLEAN: u32 = 4u;
-const UPPER: u32 = 0x400u;
-const FILL: u32 = 3u;
-const COPY: u32 = 2u;
-const RGBA: u32 = 0u;
-const YUV: u32 = 1u;
-const COLOR_INDEX: u32 = 2u;
-const INTENSITY_ALPHA: u32 = 3u;
-const TILES: u32 = 62u;
-const TILE_WORDS: u32 = 17u;
-const AXIS_S: u32 = 5u;
-const AXIS_T: u32 = 11u;
-const TEXTURE: u32 = 5u;
-
-const POINTS = array<i32, 64>(${table(POINTS)});
-const SLOPES = array<i32, 64>(${table(SLOPES)});
-
-struct Record {
-  first: u32,
-  count: u32,
-  left: u32,
-  top: u32,
-  right: u32,
-  bottom: u32,
-  mode: u32,
-  bins: u32,
-}
-
-struct Qword {
-  high: u32,
-  low: u32,
-}
-
-@group(0) @binding(0) var<storage, read_write> rdram: array<atomic<u32>>;
-@group(0) @binding(1) var<storage, read_write> hidden: array<u32>;
-@group(0) @binding(2) var<storage, read> states: array<u32>;
-@group(0) @binding(3) var<storage, read> draws: array<u32>;
-@group(0) @binding(4) var<storage, read> spans: array<u32>;
-@group(0) @binding(5) var<uniform> pass_info: Record;
-@group(0) @binding(6) var<storage, read> loads: array<u32>;
-@group(0) @binding(7) var<storage, ${access}> tmem: array<u32>;
-@group(0) @binding(8) var<storage, read> bins: array<u32>;
-
-
+const NATIVE_MEMORY = /* wgsl */ `
 fn rdram_bytes() -> u32 {
   return arrayLength(&rdram) * 2u;
-}
-
-fn signed16(value: i32) -> i32 {
-  return (value << 16u) >> 16u;
 }
 
 fn read8(address: u32) -> u32 {
@@ -142,6 +87,153 @@ fn write32(index: u32, value: u32, high: u32, low: u32) {
   }
 }
 
+fn hidden_at(address: u32) -> u32 {
+  return hidden[address >> 1u];
+}
+
+fn sample_at(x: i32, y: i32) {}
+
+fn pixel_of(state: u32, x: i32, y: i32) -> u32 {
+  return u32(i32(states[state + 9u]) * y + x);
+}
+`;
+
+const UPSCALED_MEMORY = /* wgsl */ `
+var<private> subpixel: u32;
+
+fn slot_of(halfword: u32) -> u32 {
+  return halfword * SAMPLES + subpixel;
+}
+
+fn rdram_bytes() -> u32 {
+  return arrayLength(&rdram) / SAMPLES * 2u;
+}
+
+fn read8(address: u32) -> u32 {
+  let masked = address & ADDRESS_MASK;
+  if (masked >= rdram_bytes()) {
+    return 0u;
+  }
+  return (atomicLoad(&rdram[slot_of(masked >> 1u)]) >> select(8u, 0u, (masked & 1u) != 0u)) & 0xFFu;
+}
+
+fn halfword(address: u32) -> u32 {
+  return atomicLoad(&rdram[slot_of(address >> 1u)]) & 0xFFFFu;
+}
+
+fn hidden_at(address: u32) -> u32 {
+  return atomicLoad(&rdram[slot_of(address >> 1u)]) >> 16u;
+}
+
+fn store8(address: u32, value: u32) {
+  let index = slot_of(address >> 1u);
+  let shift = select(8u, 0u, (address & 1u) != 0u);
+  atomicAnd(&rdram[index], ~(0xFFu << shift));
+  atomicOr(&rdram[index], (value & 0xFFu) << shift);
+}
+
+fn write8(address: u32, value: u32) {
+  let masked = address & ADDRESS_MASK;
+  if (masked < rdram_bytes()) {
+    store8(masked, value);
+  }
+}
+
+fn copy8(address: u32, value: u32) {
+  let masked = address & ADDRESS_MASK;
+  if (masked < rdram_bytes()) {
+    store8(masked, value);
+    if ((masked & 1u) != 0u) {
+      let index = slot_of(masked >> 1u);
+      atomicAnd(&rdram[index], 0xFFFFu);
+      atomicOr(&rdram[index], CLEAN << 16u);
+    }
+  }
+}
+
+fn write16(index: u32, value: u32, bits: u32) {
+  let address = (index * 2u) & ADDRESS_MASK;
+  if (address + 2u <= rdram_bytes()) {
+    atomicStore(&rdram[slot_of(address >> 1u)], (value & 0xFFFFu) | (bits << 16u));
+  }
+}
+
+fn write32(index: u32, value: u32, high: u32, low: u32) {
+  let address = (index * 4u) & ADDRESS_MASK;
+  if (address + 4u <= rdram_bytes()) {
+    atomicStore(&rdram[slot_of(address >> 1u)], (value >> 16u) | (high << 16u));
+    atomicStore(&rdram[slot_of(address >> 1u) + SAMPLES], (value & 0xFFFFu) | (low << 16u));
+  }
+}
+
+fn sample_at(x: i32, y: i32) {
+  subpixel = (u32(y & i32(SCALE - 1u)) << SHIFT) | u32(x & i32(SCALE - 1u));
+}
+
+fn pixel_of(state: u32, x: i32, y: i32) -> u32 {
+  sample_at(x, y);
+  return u32(i32(states[state + 9u]) * (y >> SHIFT) + (x >> SHIFT));
+}
+`;
+
+const shader = (access, loader, shift = 0) => /* wgsl */ `
+const SHIFT: u32 = ${shift}u;
+const SCALE: u32 = ${1 << shift}u;
+const SAMPLES: u32 = ${1 << (2 * shift)}u;
+const STATE_WORDS: u32 = ${STATE_WORDS}u;
+const DRAW_WORDS: u32 = ${DRAW_WORDS}u;
+const LOAD_WORDS: u32 = ${LOAD_WORDS}u;
+const TMEM_WORDS: u32 = ${TMEM_WORDS}u;
+const LOAD_LANES: u32 = ${LOAD_LANES}u;
+const ADDRESS_MASK: u32 = 0xFFFFFFu;
+const CLEAN: u32 = 4u;
+const UPPER: u32 = 0x400u;
+const FILL: u32 = 3u;
+const COPY: u32 = 2u;
+const RGBA: u32 = 0u;
+const YUV: u32 = 1u;
+const COLOR_INDEX: u32 = 2u;
+const INTENSITY_ALPHA: u32 = 3u;
+const TILES: u32 = 62u;
+const TILE_WORDS: u32 = 17u;
+const AXIS_S: u32 = 5u;
+const AXIS_T: u32 = 11u;
+const TEXTURE: u32 = 5u;
+
+const POINTS = array<i32, 64>(${table(POINTS)});
+const SLOPES = array<i32, 64>(${table(SLOPES)});
+
+struct Record {
+  first: u32,
+  count: u32,
+  left: u32,
+  top: u32,
+  right: u32,
+  bottom: u32,
+  mode: u32,
+  bins: u32,
+}
+
+struct Qword {
+  high: u32,
+  low: u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> rdram: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> hidden: array<u32>;
+@group(0) @binding(2) var<storage, read> states: array<u32>;
+@group(0) @binding(3) var<storage, read> draws: array<u32>;
+@group(0) @binding(4) var<uniform> pass_info: Record;
+@group(0) @binding(5) var<storage, read> loads: array<u32>;
+@group(0) @binding(6) var<storage, ${access}> tmem: array<u32>;
+@group(0) @binding(7) var<storage, read> bins: array<u32>;
+
+
+fn signed16(value: i32) -> i32 {
+  return (value << 16u) >> 16u;
+}
+
+${shift === 0 ? NATIVE_MEMORY : UPSCALED_MEMORY}
 fn hidden_of(color: u32, bit: u32) -> u32 {
   return select(0u, 3u, (color & bit) != 0u);
 }
@@ -177,22 +269,118 @@ fn fill(state: u32, pixel: u32) {
   }
 }
 
-fn span_at(draw: u32, y: i32) -> i32 {
-  let first = i32(draws[draw + 2u]);
-  let rows = i32(draws[draw + 3u]);
-  if (y < first || y >= first + rows) {
-    return -1;
-  }
-  let span = (draws[draw + 4u] + u32(y - first)) * SPAN_WORDS;
-  if (spans[span] == 0u) {
-    return -1;
-  }
-  return i32(span);
+struct Span {
+  valid: bool,
+  left: i32,
+  right: i32,
+  unclipped: i32,
+  major: vec4<i32>,
+  minor: vec4<i32>,
+  invalid: u32,
+  values: array<i32, 8>,
 }
 
-fn covers(draw: u32, span: u32, x: i32) -> bool {
-  let left = i32(spans[span + 1u]);
-  let right = i32(spans[span + 2u]);
+struct Clipped {
+  value: i32,
+  under: bool,
+  over: bool,
+}
+
+fn sign_extend(value: i32, bits: u32) -> i32 {
+  return (value << (32u - bits)) >> (32u - bits);
+}
+
+fn clip_x(x: i32, low: i32, high: i32, shift: u32) -> Clipped {
+  let sticky = select(0, 1, ((x >> 1u) & 0x1FFF) != 0);
+  let coarse = ((x >> 13u) & ((0x2000 << shift) - 2)) | sticky;
+  let under = (x & (0x08000000 << shift)) != 0 || (coarse < low && (x & (0x04000000 << shift)) == 0);
+  var clipped = select(((x >> 13u) & ((0x4000 << shift) - 2)) | sticky, low, under);
+  let over = (clipped & (0x2000 << shift)) != 0 || (clipped & ((0x2000 << shift) - 1)) >= high;
+  if (over) {
+    clipped = high;
+  }
+  return Clipped(clipped & ((0x2000 << shift) - 1), under, over);
+}
+
+fn crossing(x: i32, shift: u32) -> i32 {
+  return (x ^ (1 << (27u + shift))) & (((0x4000 << shift) - 1) << 14u);
+}
+
+fn span_of(draw: u32, y: i32, shift: u32) -> Span {
+  var span: Span;
+  let first = i32(draws[draw + 2u]);
+  let rows = i32(draws[draw + 3u]);
+  let row = y >> shift;
+  if (row < first || row >= first + rows) {
+    return span;
+  }
+  let state = draws[draw] * STATE_WORDS;
+  let flip = draws[draw + 1u] != 0u;
+  let anchor = draws[draw + 4u];
+  let native_start = i32(draws[draw + 36u]);
+  let start = native_start << shift;
+  let middle = i32(draws[draw + 37u]) << shift;
+  let high_limit = i32(draws[draw + 38u]) << shift;
+  let low_limit = i32(draws[draw + 39u]) << shift;
+  let clip_low = i32(states[state + 2u]) << (1u + shift);
+  let clip_high = i32(states[state + 4u]) << (1u + shift);
+  let widest = (0x1000 << shift) - 1;
+  span.left = select(widest, 0, flip);
+  span.right = select(0, widest, flip);
+  var all_over = true;
+  var all_under = true;
+  var all_invalid = true;
+  for (var sub = 0u; sub < 4u; sub++) {
+    let line = y * 4 + i32(sub);
+    let right = (i32(draws[draw + 40u]) << shift) + (line - start) * i32(draws[draw + 41u]);
+    var left = (i32(draws[draw + 42u]) << shift) + (line - start) * i32(draws[draw + 43u]);
+    if (middle >= start && line >= middle) {
+      left = (i32(draws[draw + 44u]) << shift) + (line - middle) * i32(draws[draw + 45u]);
+    }
+    let major = clip_x(right, clip_low, clip_high, shift);
+    let minor = clip_x(left, clip_low, clip_high, shift);
+    all_over = all_over && major.over && minor.over;
+    all_under = all_under && major.under && minor.under;
+    let crossed = select(crossing(right, shift) < crossing(left, shift), crossing(left, shift) < crossing(right, shift), flip);
+    let invalid = line < high_limit || line >= low_limit || crossed;
+    span.major[sub] = major.value;
+    span.minor[sub] = minor.value;
+    all_invalid = all_invalid && invalid;
+    if (invalid) {
+      span.invalid |= 1u << sub;
+    } else {
+      let inner = (minor.value >> 3u) & widest;
+      let outer = (major.value >> 3u) & widest;
+      if (flip) {
+        span.left = max(span.left, inner);
+        span.right = min(span.right, outer);
+      } else {
+        span.left = min(span.left, inner);
+        span.right = max(span.right, outer);
+      }
+    }
+    if (sub == anchor) {
+      span.unclipped = sign_extend(right >> 16u, 12u + shift);
+      let fraction = (right >> 8u) & 0xFF;
+      let elapsed = row - (native_start >> 2u);
+      let part = y & ((1 << shift) - 1);
+      for (var channel = 0u; channel < 8u; channel++) {
+        let de = i32(draws[draw + 54u + channel]);
+        let value = i32(draws[draw + 46u + channel]) + elapsed * de + part * (de >> shift);
+        let difference = i32(draws[draw + 62u + channel]) >> shift;
+        let step = i32(draws[draw + 70u + channel]) >> shift;
+        span.values[channel] = ((value & ~0x1FF) + difference - fraction * step) & ~0x3FF;
+      }
+    }
+  }
+  let kept = states[state + 6u] == 0u || (states[state + 7u] != 0u) == ((row & 1) != 0);
+  span.valid = !all_invalid && !all_over && !all_under && kept;
+  return span;
+}
+
+fn covers(draw: u32, span: Span, x: i32) -> bool {
+  let left = span.left;
+  let right = span.right;
   if (draws[draw + 1u] != 0u) {
     return right <= x && x <= left;
   }
@@ -508,14 +696,14 @@ fn image_bytes(size: u32, pixel: u32) -> u32 {
   return (pixel << size) >> 1u;
 }
 
-fn copy_pixel(draw: u32, state: u32, span: u32, x: i32, y: i32) {
+fn copy_pixel(draw: u32, state: u32, span: Span, x: i32, y: i32) {
   let size = states[state + 10u];
   if (size == 3u) {
     return;
   }
   let direction = select(-1, 1, draws[draw + 1u] != 0u);
-  let left = i32(spans[span + 1u]);
-  let right = i32(spans[span + 2u]);
+  let left = span.left;
+  let right = span.right;
   let length = (left - right) * direction;
   if (length < 0) {
     return;
@@ -543,7 +731,7 @@ fn copy_pixel(draw: u32, state: u32, span: u32, x: i32, y: i32) {
     let pointer = start + u32(step * 8 * direction);
     var coordinates = vec3<i32>(0);
     for (var channel = 0u; channel < 3u; channel++) {
-      let value = i32(spans[span + 13u + TEXTURE + channel]);
+      let value = span.values[TEXTURE + channel];
       let delta = i32(draws[draw + 8u + TEXTURE + channel]) * direction;
       coordinates[channel] = value + delta * step;
     }
@@ -561,7 +749,7 @@ fn copy_pixel(draw: u32, state: u32, span: u32, x: i32, y: i32) {
   }
 }
 
-fn flat_pixel(draw: u32, state: u32, span: u32, cycle: u32, x: i32, y: i32) {
+fn flat_pixel(draw: u32, state: u32, span: Span, cycle: u32, x: i32, y: i32) {
   if (cycle == COPY) {
     copy_pixel(draw, state, span, x, y);
   } else if (covers(draw, span, x)) {
@@ -578,52 +766,56 @@ fn shade_pixel(row: Row, cycle: u32, index: i32, carry: Carry) -> Carry {
 
 @compute @workgroup_size(${TILE}, ${TILE})
 fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
-  let x = i32(pass_info.left + id.x);
-  let y = i32(pass_info.top + id.y);
-  if (x > i32(pass_info.right) || y > i32(pass_info.bottom)) {
+  let x = i32((pass_info.left << SHIFT) + id.x);
+  let y = i32((pass_info.top << SHIFT) + id.y);
+  if (x >= i32((pass_info.right + 1u) << SHIFT) || y >= i32((pass_info.bottom + 1u) << SHIFT)) {
     return;
   }
+  sample_at(x, y);
   let columns = (pass_info.right - pass_info.left) / ${TILE}u + 1u;
-  let bin = pass_info.bins + group.y * columns + group.x;
+  let bin = pass_info.bins + (group.y >> SHIFT) * columns + (group.x >> SHIFT);
   for (var entry = bins[bin]; entry < bins[bin + 1u]; entry++) {
     let draw = bins[entry] * DRAW_WORDS;
-    let found = span_at(draw, y);
-    if (found < 0) {
-      continue;
-    }
-    let span = u32(found);
     let state = draws[draw] * STATE_WORDS;
-    use_state(state);
     let cycle = (states[state + 1u] >> 20u) & 3u;
     if (cycle >= COPY) {
-      flat_pixel(draw, state, span, cycle, x, y);
+      let flat = span_of(draw, y >> SHIFT, 0u);
+      if (flat.valid) {
+        use_state(state);
+        flat_pixel(draw, state, flat, cycle, x >> SHIFT, y >> SHIFT);
+      }
       continue;
     }
+    let span = span_of(draw, y, SHIFT);
+    if (!span.valid) {
+      continue;
+    }
+    use_state(state);
     let flip = draws[draw + 1u] != 0u;
-    let right = i32(spans[span + 2u]);
+    let right = span.right;
     let step = select(right - x, x - right, flip);
-    let length = select(right - i32(spans[span + 1u]), i32(spans[span + 1u]) - right, flip);
+    let length = select(right - span.left, span.left - right, flip);
     if (step < 0 || step > length) {
       continue;
     }
     var carry: Carry;
-    shade_pixel(row_of(draw, span, y), cycle, step, carry);
+    shade_pixel(row_of(draw, span, y, step), cycle, step, carry);
   }
 }
 
 @compute @workgroup_size(1)
 fn sequential_main(@builtin(workgroup_id) group: vec3<u32>) {
-  let y = i32(pass_info.top + group.y);
+  let y = i32((pass_info.top << SHIFT) + group.y);
   for (var index = pass_info.first; index < pass_info.first + pass_info.count; index++) {
     let draw = index * DRAW_WORDS;
-    let found = span_at(draw, y);
-    if (found < 0) {
+    let span = span_of(draw, y, SHIFT);
+    if (!span.valid) {
       continue;
     }
     let state = draws[draw] * STATE_WORDS;
     use_state(state);
     let cycle = (states[state + 1u] >> 20u) & 3u;
-    let row = row_of(draw, u32(found), y);
+    let row = row_of(draw, span, y, 0x7FFFFFFF);
     var carry: Carry;
     for (var step = 0; step <= row.length; step++) {
       carry = shade_pixel(row, cycle, step, carry);
@@ -830,4 +1022,31 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
 `;
 
 export const DRAW_SHADER = shader("read", "");
+export const upscaledShader = (scale) => shader("read", "", Math.log2(scale));
 export const LOAD_SHADER = shader("read_write", LOADER);
+
+export const EXPAND_SHADER = /* wgsl */ `
+struct Range {
+  first: u32,
+  count: u32,
+  samples: u32,
+  pad: u32,
+}
+
+@group(0) @binding(0) var<storage, read> rdram: array<u32>;
+@group(0) @binding(1) var<storage, read> hidden: array<u32>;
+@group(0) @binding(2) var<storage, read_write> upscaled: array<u32>;
+@group(0) @binding(3) var<uniform> range: Range;
+
+@compute @workgroup_size(256)
+fn expand_main(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= range.count) {
+    return;
+  }
+  let halfword = range.first + id.x;
+  let word = (rdram[halfword] & 0xFFFFu) | (hidden[halfword] << 16u);
+  for (var sample = 0u; sample < range.samples; sample++) {
+    upscaled[halfword * range.samples + sample] = word;
+  }
+}
+`;
