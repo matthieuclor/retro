@@ -1,6 +1,6 @@
 use crate::rdram::Cells;
 
-const CLEAN: u8 = 4;
+pub(crate) const CLEAN: u8 = 4;
 const ADDRESS_MASK: usize = 0x00FF_FFFF;
 const RGBA: u32 = 0;
 const CLAMP: u32 = 0;

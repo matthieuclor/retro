@@ -213,6 +213,13 @@ cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/capture
 cargo run --release -p retro-n64 --example deferred -- ~/captures/*.rdp
 ```
 
+The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` keeps the batch operations the shaders support so far (fill mode), runs them through the software RDP and writes, for each batch, the memory uploads, the encoded batch and the memory it must leave. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares the memory byte for byte:
+
+```bash
+cargo run --release -p retro-n64 --example gpu_check -- ~/captures/gpu ~/captures/*.rdp
+cd crates/retro-web && npm install && node gpu-check.mjs ~/captures/gpu/*.gpu
+```
+
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:
 
 ```bash

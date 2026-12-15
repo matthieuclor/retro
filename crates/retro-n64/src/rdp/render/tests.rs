@@ -58,11 +58,19 @@ fn pass(blend: bool, wrapped: bool) -> Pass {
 }
 
 #[test]
-fn steps_the_linear_congruential_generator() {
-    let mut seed = 0;
+fn hashes_noise_from_the_pixel_the_frame_and_the_salt() {
+    let base = noise(10, 20, 3, 1);
 
-    assert_eq!(random(&mut seed), 0x26);
-    assert_eq!(seed, 0x0026_9EC3);
+    assert_eq!(noise(10, 20, 3, 1), base);
+    assert!((0..0x8000).contains(&base));
+    for other in [
+        noise(11, 20, 3, 1),
+        noise(10, 21, 3, 1),
+        noise(10, 20, 4, 1),
+        noise(10, 20, 3, 2),
+    ] {
+        assert_ne!(other, base);
+    }
 }
 
 #[test]
@@ -168,15 +176,17 @@ fn needs_noise_for_noise_inputs_or_noise_alpha_dithering() {
 fn dithers_with_the_field_line_and_fresh_noise() {
     let mut rdp = rdp(2 << 36);
     rdp.clip.field = true;
+    let expected = ((noise(1, 2, 0, 0) & 7) << 6) | 0x20;
 
-    assert_eq!(rdp.dither(1, 2), (2, 6));
-    assert_eq!(rdp.inputs.noise, 0x1A0);
+    assert_eq!(rdp.dither(1, 2), (2, (expected >> 6) & 7));
+    assert_eq!(rdp.inputs.noise, expected);
+    assert_eq!(rdp.position, (1, 2));
     assert_eq!(self::rdp(0).dither(1, 0), (6, 6));
 }
 
 #[test]
 fn dithers_color_with_noise() {
-    assert_eq!(rdp(8 << 36).dither(0, 0), (0x26, 0));
+    assert_eq!(rdp(8 << 36).dither(0, 0), (noise(0, 0, 0, 1), 0));
 }
 
 #[test]
@@ -359,13 +369,16 @@ fn compares_alpha_against_the_blend_color_or_noise() {
     let mut compare = rdp(bit(0));
     compare.blend_color[3] = 0x80;
     let mut random = rdp(bit(0) | bit(1));
+    random.position = (6, 9);
+    random.frame = 2;
+    let threshold = noise(6, 9, 2, 2) & 0xFF;
 
     assert!(rdp(0).alpha_test(0));
     assert!(!compare.alpha_test(0x7F));
     assert!(compare.alpha_test(0x80));
-    assert!(random.alpha_test(0x26));
-    random.latches.seed = 0;
-    assert!(!random.alpha_test(0x25));
+    assert!(random.alpha_test(threshold));
+    assert_ne!(threshold, 0);
+    assert!(!random.alpha_test(threshold - 1));
 }
 
 fn blending(modes: u64) -> Rdp {

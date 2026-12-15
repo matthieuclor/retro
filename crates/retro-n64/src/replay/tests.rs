@@ -35,6 +35,7 @@ fn sample() -> Capture {
         state: vec![0x2F00_0000_0000_0001],
         tmem: vec![1, 2],
         latches: vec![7, 8],
+        frame: 6,
         events: vec![
             Event::Memory(vec![(64, vec![9; 64]), (192, vec![5; 8])]),
             Event::Words(vec![0x3700_0000_0000_0000, 1]),
@@ -199,6 +200,54 @@ fn records_only_changed_blocks_as_merged_runs() {
             ]),
             Event::Memory(vec![(192, last)]),
             Event::Field([1; 16]),
+        ]
+    );
+}
+
+#[test]
+fn writes_gpu_checks_for_fill_batches() {
+    let capture = Capture {
+        rdram: vec![0; 0x400],
+        hidden: Vec::new(),
+        state: vec![FIRST[0], FIRST[1], FIRST[2]],
+        tmem: Vec::new(),
+        latches: Vec::new(),
+        frame: 0,
+        events: vec![
+            Event::Memory(vec![(0x200, vec![7; 64])]),
+            Event::Words(vec![FIRST[3], FIRST[4]]),
+            Event::Field([0; 16]),
+            Event::Memory(vec![(0x300, vec![8; 64])]),
+            Event::Words(SECOND.to_vec()),
+        ],
+    };
+
+    let (bytes, batches) = capture.gpu_check();
+    let expected = capture.replay(|_| {});
+
+    assert_eq!(batches, 2);
+    assert_eq!(&bytes[..8], GPU_MAGIC);
+    assert_eq!(bytes[8..12], 0x400u32.to_le_bytes());
+    let hash = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap());
+    assert_eq!(hash, fnv(&expected));
+    assert_ne!(fnv(&expected), fnv(&capture.rdram));
+}
+
+#[test]
+fn merges_adjacent_changed_blocks() {
+    let before = vec![0; BLOCK * 4];
+    let mut after = before.clone();
+    after[1] = 1;
+    after[BLOCK + 2] = 2;
+    after[BLOCK * 3] = 3;
+
+    let runs = differences(&before, &after, 0x40);
+
+    assert_eq!(
+        runs,
+        vec![
+            (0x40, after[..BLOCK * 2].to_vec()),
+            (0x40 + BLOCK as u32 * 3, after[BLOCK * 3..].to_vec())
         ]
     );
 }

@@ -1,0 +1,139 @@
+import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
+import { create, globals } from "webgpu";
+
+Object.assign(globalThis, globals);
+const { GpuRdp } = await import("./www/gpu/rdp.js");
+const { DRAW_WORDS } = await import("./www/gpu/shader.js");
+
+const MAGIC = "N64GPU01";
+
+class Reader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.offset = 0;
+  }
+
+  get done() {
+    return this.offset >= this.bytes.byteLength;
+  }
+
+  u32() {
+    const value = this.view.getUint32(this.offset, true);
+    this.offset += 4;
+    return value;
+  }
+
+  block() {
+    const length = this.u32();
+    const block = this.bytes.subarray(this.offset, this.offset + length);
+    this.offset += length;
+    return block;
+  }
+
+  words() {
+    const length = this.u32();
+    const words = new Uint32Array(this.bytes.slice(this.offset, this.offset + length * 4).buffer);
+    this.offset += length * 4;
+    return words;
+  }
+
+  runs() {
+    return Array.from({ length: this.u32() }, () => [this.u32(), this.block()]);
+  }
+}
+
+function fnv(bytes) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < bytes.length; index += 1) {
+    hash = Math.imul(hash ^ bytes[index], 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+function apply(target, runs) {
+  for (const [start, data] of runs) {
+    target.set(data, start);
+  }
+}
+
+function firstDifference(actual, expected) {
+  for (let index = 0; index < expected.length; index += 1) {
+    if (actual[index] !== expected[index]) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+async function check(device, path) {
+  const reader = new Reader(new Uint8Array(await readFile(path)));
+  if (new TextDecoder().decode(reader.bytes.subarray(0, 8)) !== MAGIC) {
+    throw new Error(`${path}: not a GPU check file`);
+  }
+  reader.offset = 8;
+  const rdram = reader.block().slice();
+  const hidden = reader.block().slice();
+  const renderer = new GpuRdp(device, rdram, hidden);
+  let batches = 0;
+  let draws = 0;
+  let matching = 0;
+  let failure = null;
+  let gpuTime = 0;
+  while (!reader.done) {
+    const uploads = reader.runs();
+    const batch = { states: reader.words(), draws: reader.words(), spans: reader.words(), passes: reader.words() };
+    const expectedRdram = reader.runs();
+    const expectedHidden = reader.runs();
+    const rdramHash = reader.u32();
+    const hiddenHash = reader.u32();
+    apply(rdram, uploads);
+    apply(rdram, expectedRdram);
+    apply(hidden, expectedHidden);
+    if (fnv(rdram) !== rdramHash || fnv(hidden) !== hiddenHash) {
+      throw new Error(`${path}: check file inconsistent at batch ${batches}`);
+    }
+    const started = performance.now();
+    device.pushErrorScope("validation");
+    renderer.upload(uploads);
+    renderer.run(batch);
+    const error = await device.popErrorScope();
+    if (error) {
+      throw new Error(`${path}: batch ${batches}: ${error.message}`);
+    }
+    const result = await renderer.read();
+    gpuTime += performance.now() - started;
+    const rdramAt = firstDifference(result.rdram, rdram);
+    const hiddenAt = firstDifference(result.hidden, hidden);
+    if (rdramAt < 0 && hiddenAt < 0) {
+      matching += 1;
+    } else if (!failure) {
+      failure = `batch ${batches}: rdram ${rdramAt} hidden ${hiddenAt}`;
+    }
+    batches += 1;
+    draws += batch.draws.length / DRAW_WORDS;
+  }
+  return { name: basename(path, ".gpu"), batches, draws, matching, failure, gpuTime };
+}
+
+const paths = process.argv.slice(2);
+if (paths.length === 0) {
+  console.error("usage: node gpu-check.mjs <check file>...");
+  process.exit(2);
+}
+const gpu = create([]);
+const adapter = await gpu.requestAdapter();
+const device = await adapter.requestDevice();
+let failed = false;
+for (const path of paths) {
+  const result = await check(device, path);
+  failed ||= result.matching !== result.batches;
+  console.log(
+    `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.batches).padEnd(3)} ` +
+      `${String(result.draws).padStart(6)} draws ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch` +
+      (result.failure ? `  ${result.failure}` : ""),
+  );
+}
+device.destroy();
+process.exit(failed ? 1 : 0);

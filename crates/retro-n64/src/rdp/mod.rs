@@ -7,6 +7,7 @@ mod depth;
 mod edge;
 mod footprint;
 mod framebuffer;
+mod gpu;
 mod lod;
 mod render;
 mod texture;
@@ -43,7 +44,7 @@ const PRIMITIVE_DEPTH: u32 = 2;
 const RANDOM_ALPHA: u32 = 1;
 const ALPHA_COMPARE: u32 = 0;
 const MAX_WORDS: usize = 22;
-const LATCH_WORDS: usize = 19;
+const LATCH_WORDS: usize = 18;
 const STATE_COMMANDS: [u64; 15] = [
     0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
 ];
@@ -77,7 +78,6 @@ struct Latches {
     blended: [i32; 3],
     memory: Read,
     shade_alpha: i32,
-    seed: u32,
     shift: Shift,
     past_shift: Shift,
     past_slope: i32,
@@ -99,7 +99,6 @@ impl Latches {
             self.memory.alpha,
             self.memory.coverage as i32,
             self.shade_alpha,
-            self.seed as i32,
             self.shift.first,
             self.shift.second,
             self.past_shift.first,
@@ -120,16 +119,15 @@ impl Latches {
                 coverage: words[11],
             },
             shade_alpha: value(12),
-            seed: words[13],
             shift: Shift {
-                first: value(14),
-                second: value(15),
+                first: value(13),
+                second: value(14),
             },
             past_shift: Shift {
-                first: value(16),
-                second: value(17),
+                first: value(15),
+                second: value(16),
             },
-            past_slope: value(18),
+            past_slope: value(17),
         }
     }
 }
@@ -161,6 +159,8 @@ pub struct Rdp {
     last: Vec<u64>,
     tile_words: [[u64; 2]; 8],
     batch: Option<Batch>,
+    frame: u32,
+    position: (i32, i32),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -168,6 +168,7 @@ pub(crate) struct State {
     pub words: Vec<u64>,
     pub tmem: Vec<u8>,
     pub latches: Vec<u32>,
+    pub frame: u32,
 }
 
 fn length(command: u64) -> usize {
@@ -203,6 +204,14 @@ impl Rdp {
         &self.hidden
     }
 
+    pub(crate) fn hidden_bits(&self, halves: usize) -> Vec<u8> {
+        if self.hidden.len() == halves {
+            self.hidden.clone()
+        } else {
+            vec![framebuffer::CLEAN; halves]
+        }
+    }
+
     pub(crate) fn state(&self) -> State {
         let registers = STATE_COMMANDS
             .iter()
@@ -215,6 +224,7 @@ impl Rdp {
                 .collect(),
             tmem: self.tmem.bytes(),
             latches: self.latches.words().to_vec(),
+            frame: self.frame,
         }
     }
 
@@ -224,6 +234,7 @@ impl Rdp {
             rdp.push(word, rdram);
         }
         rdp.tmem.restore(&state.tmem);
+        rdp.frame = state.frame;
         if let Ok(words) = state.latches.as_slice().try_into() {
             rdp.latches = Latches::from_words(words);
         }
@@ -276,6 +287,7 @@ impl Rdp {
                 self.primitive_depth = field(0, 0x7FFF_0000);
                 self.primitive_slope = field(0, 0xFFFF);
             }
+            0x29 => self.frame = self.frame.wrapping_add(1),
             0x2F => self.modes = Modes(word),
             0x30 | 0x33 | 0x34 => {
                 let index = ((word >> 24) & 7) as usize;

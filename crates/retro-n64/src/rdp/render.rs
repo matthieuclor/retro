@@ -44,9 +44,15 @@ struct Pass {
     wrapped: bool,
 }
 
-pub(super) fn random(seed: &mut u32) -> i32 {
-    *seed = seed.wrapping_mul(0x343FD).wrapping_add(0x0026_9EC3);
-    ((*seed >> 16) & 0x7FFF) as i32
+pub(super) fn noise(x: i32, y: i32, frame: u32, salt: u32) -> i32 {
+    let mut value = (x as u32 & 0xFFFF) | ((y as u32) << 16);
+    value ^= frame.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7FEB_352D);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x846C_A68B);
+    value ^= value >> 16;
+    (value & 0x7FFF) as i32
 }
 
 fn rgb(color: Rgba) -> [i32; 3] {
@@ -436,13 +442,16 @@ impl Rdp {
     }
 
     fn dither(&mut self, x: i32, y: i32) -> (i32, i32) {
+        let frame = self.frame;
+        self.position = (x, y);
         if self.noise_needed() {
-            self.inputs.noise = ((random(&mut self.latches.seed) & 7) << 6) | 0x20;
+            self.inputs.noise = ((noise(x, y, frame, 0) & 7) << 6) | 0x20;
         }
-        let y = if self.clip.field { y >> 1 } else { y };
+        let row = if self.clip.field { y >> 1 } else { y };
         let mode = self.modes.field(36, 0xF);
-        let seed = &mut self.latches.seed;
-        framebuffer::dither_values(mode, x, y, self.inputs.noise, &mut || random(seed))
+        framebuffer::dither_values(mode, x, row, self.inputs.noise, &mut || {
+            noise(x, y, frame, 1)
+        })
     }
 
     fn combine_first(&mut self, alpha_dither: i32, count: u32) -> i32 {
@@ -577,7 +586,8 @@ impl Rdp {
             return true;
         }
         let threshold = if self.modes.flag(RANDOM_ALPHA) {
-            random(&mut self.latches.seed) & 0xFF
+            let (x, y) = self.position;
+            noise(x, y, self.frame, 2) & 0xFF
         } else {
             self.blend_color[3]
         };

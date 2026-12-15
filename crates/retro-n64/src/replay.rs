@@ -3,7 +3,8 @@ use std::{fmt, ops::Range};
 use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
 
 const BLOCK: usize = 64;
-const MAGIC: &[u8; 8] = b"N64RDP03";
+const MAGIC: &[u8; 8] = b"N64RDP04";
+const GPU_MAGIC: &[u8; 8] = b"N64GPU01";
 const MEMORY: u8 = 1;
 const WORDS: u8 = 2;
 const FIELD: u8 = 3;
@@ -22,6 +23,7 @@ pub struct Capture {
     pub state: Vec<u64>,
     pub tmem: Vec<u8>,
     pub latches: Vec<u32>,
+    pub frame: u32,
     pub events: Vec<Event>,
 }
 
@@ -97,6 +99,7 @@ impl Capture {
         self.latches
             .iter()
             .for_each(|latch| put_u32(&mut bytes, *latch));
+        put_u32(&mut bytes, self.frame);
         for event in &self.events {
             match event {
                 Event::Memory(runs) => {
@@ -137,6 +140,7 @@ impl Capture {
         let tmem = reader.block()?.to_vec();
         let count = reader.u32()?;
         let latches = (0..count).map(|_| reader.u32()).collect::<Result<_, _>>()?;
+        let frame = reader.u32()?;
         let mut events = Vec::new();
         while let Some((&tag, _)) = reader.bytes.split_first() {
             reader.take(1)?;
@@ -174,6 +178,7 @@ impl Capture {
             state,
             tmem,
             latches,
+            frame,
             events,
         })
     }
@@ -193,6 +198,52 @@ impl Capture {
         self.run(true, &mut field)
     }
 
+    pub fn gpu_check(&self) -> (Vec<u8>, usize) {
+        let mut rdram = Rdram::new(self.rdram.len());
+        rdram.whole_mut().copy_from_slice(&self.rdram);
+        let state = State {
+            words: self.state.clone(),
+            tmem: self.tmem.clone(),
+            latches: self.latches.clone(),
+            frame: self.frame,
+        };
+        let executor = Rdp::restore(self.hidden.clone(), &state, rdram.cells());
+        let mut recorder = executor.clone();
+        recorder.defer();
+        let mut bytes = GPU_MAGIC.to_vec();
+        put_block(&mut bytes, &self.rdram);
+        put_block(&mut bytes, &executor.hidden_bits(self.rdram.len() / 2));
+        let mut check = GpuCheck {
+            rdram,
+            recorder,
+            executor,
+            uploads: Vec::new(),
+            bytes,
+            passes: 0,
+        };
+        for event in &self.events {
+            match event {
+                Event::Memory(runs) => {
+                    check.flush();
+                    let memory = check.rdram.whole_mut();
+                    for (start, data) in runs {
+                        let start = *start as usize;
+                        memory[start..start + data.len()].copy_from_slice(data);
+                    }
+                    check.uploads.extend(runs.iter().cloned());
+                }
+                Event::Words(words) => {
+                    for &word in words {
+                        check.recorder.push(word, check.rdram.cells());
+                    }
+                }
+                Event::Field(_) => check.flush(),
+            }
+        }
+        check.flush();
+        (check.bytes, check.passes)
+    }
+
     fn run(&self, deferred: bool, field: &mut dyn FnMut(Option<Frame>)) -> (Vec<u8>, Batches) {
         let mut rdram = Rdram::new(self.rdram.len());
         rdram.whole_mut().copy_from_slice(&self.rdram);
@@ -200,6 +251,7 @@ impl Capture {
             words: self.state.clone(),
             tmem: self.tmem.clone(),
             latches: self.latches.clone(),
+            frame: self.frame,
         };
         let mut rdp = Rdp::restore(self.hidden.clone(), &state, rdram.cells());
         let mut executor = rdp.clone();
@@ -251,6 +303,82 @@ pub struct Batches {
     pub loads: usize,
 }
 
+fn differences(before: &[u8], after: &[u8], base: usize) -> Vec<(u32, Vec<u8>)> {
+    let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (index, (old, new)) in before.chunks(BLOCK).zip(after.chunks(BLOCK)).enumerate() {
+        if old == new {
+            continue;
+        }
+        let offset = base + index * BLOCK;
+        match runs.last_mut() {
+            Some((first, data)) if *first as usize + data.len() == offset => {
+                data.extend_from_slice(new);
+            }
+            _ => runs.push((offset as u32, new.to_vec())),
+        }
+    }
+    runs
+}
+
+fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811C_9DC5, |hash, &byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn put_runs(bytes: &mut Vec<u8>, runs: &[(u32, Vec<u8>)]) {
+    put_u32(bytes, runs.len() as u32);
+    for (start, data) in runs {
+        put_u32(bytes, *start);
+        put_block(bytes, data);
+    }
+}
+
+fn put_words(bytes: &mut Vec<u8>, words: &[u32]) {
+    put_u32(bytes, words.len() as u32);
+    words.iter().for_each(|word| put_u32(bytes, *word));
+}
+
+struct GpuCheck {
+    rdram: Rdram,
+    recorder: Rdp,
+    executor: Rdp,
+    uploads: Vec<(u32, Vec<u8>)>,
+    bytes: Vec<u8>,
+    passes: usize,
+}
+
+impl GpuCheck {
+    fn flush(&mut self) {
+        let mut batch = self.recorder.take_batch();
+        batch.retain_supported();
+        if batch.is_empty() {
+            return;
+        }
+        let halves = self.rdram.len() / 2;
+        let before = self.rdram.whole().to_vec();
+        let hidden = self.executor.hidden_bits(halves);
+        self.executor.execute(&batch, self.rdram.cells());
+        let after = self.rdram.whole();
+        let hidden_after = self.executor.hidden_bits(halves);
+        let encoded = batch.encode();
+        put_runs(&mut self.bytes, &std::mem::take(&mut self.uploads));
+        for words in [
+            &encoded.states,
+            &encoded.draws,
+            &encoded.spans,
+            &encoded.passes,
+        ] {
+            put_words(&mut self.bytes, words);
+        }
+        put_runs(&mut self.bytes, &differences(&before, after, 0));
+        put_runs(&mut self.bytes, &differences(&hidden, &hidden_after, 0));
+        put_u32(&mut self.bytes, fnv(after));
+        put_u32(&mut self.bytes, fnv(&hidden_after));
+        self.passes += 1;
+    }
+}
+
 pub(crate) struct Recorder {
     shadow: Vec<u8>,
     capture: Capture,
@@ -266,6 +394,7 @@ impl Recorder {
                 state: state.words,
                 tmem: state.tmem,
                 latches: state.latches,
+                frame: state.frame,
                 events: Vec::new(),
             },
         }

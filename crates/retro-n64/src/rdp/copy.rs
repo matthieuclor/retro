@@ -3,7 +3,7 @@ use super::{
     edge::Primitive,
     framebuffer::Memory,
     lod::texture,
-    render::{random, rows, texture_step},
+    render::{noise, rows, texture_step},
     texture::{TLUT, TLUT_INTENSITY, saturated},
     tile::{COLOR_INDEX, INTENSITY_ALPHA, RGBA, Tile, YUV},
 };
@@ -64,7 +64,7 @@ impl Rdp {
                 let qword =
                     self.copy_texels(saturated(self.divided(texture(&values))), primitive.tile);
                 let qword = if size == 0 { 0 } else { qword };
-                let mask = self.copy_mask(qword, size);
+                let mask = self.copy_mask(qword, size, pointer, span.y);
                 let remaining = (end.wrapping_sub(pointer) as i32) * direction + pixel_bytes;
                 for offset in 0..remaining.clamp(0, 8) {
                     let bit = 7 - offset;
@@ -79,7 +79,7 @@ impl Rdp {
         }
     }
 
-    fn copy_mask(&mut self, qword: u64, size: u32) -> u32 {
+    fn copy_mask(&self, qword: u64, size: u32, pointer: u32, y: i32) -> u32 {
         if !self.modes.flag(ALPHA_COMPARE) {
             return 0xFF;
         }
@@ -92,7 +92,7 @@ impl Rdp {
             1 => {
                 let dithered = self.modes.flag(RANDOM_ALPHA);
                 let threshold = if dithered {
-                    random(&mut self.latches.seed) & 0xFF
+                    noise(pointer as i32, y, self.frame, 3) & 0xFF
                 } else {
                     self.blend_color[3]
                 };

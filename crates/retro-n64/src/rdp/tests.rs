@@ -412,7 +412,7 @@ fn saves_and_restores_its_state() {
     for word in words {
         rdp.push(word, &rdram);
     }
-    rdp.latches.seed = 0x1234_5678;
+    rdp.frame = 0x1234_5678;
     rdp.latches.memory.coverage = 5;
     rdp.latches.past_slope = -3;
     let state = rdp.state();
@@ -434,6 +434,7 @@ fn saves_and_restores_its_state() {
     assert_eq!(restored.state(), state);
     assert_eq!(restored.hidden(), [1, 2]);
     assert_eq!(restored.latches, rdp.latches);
+    assert_eq!(restored.frame, rdp.frame);
     assert_eq!(restored.tmem, rdp.tmem);
 }
 

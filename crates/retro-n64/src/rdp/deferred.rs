@@ -26,6 +26,76 @@ pub(crate) struct DrawState {
     tiles: [Tile; 8],
     convert: [i32; 4],
     min_level: i32,
+    frame: u32,
+}
+
+pub(crate) const STATE_WORDS: usize = 204;
+
+impl DrawState {
+    pub(crate) fn cycle_type(&self) -> u64 {
+        self.modes.cycle_type()
+    }
+
+    pub(crate) fn clip(&self) -> &Clip {
+        &self.clip
+    }
+
+    pub(crate) fn color_image(&self) -> Image {
+        self.color_image
+    }
+
+    pub(crate) fn depth_image(&self) -> u32 {
+        self.depth_image
+    }
+
+    pub(crate) fn words(&self) -> Vec<u32> {
+        let mut words = vec![self.modes.0 as u32, (self.modes.0 >> 32) as u32];
+        let clip = self.clip;
+        words.extend([clip.left, clip.top, clip.right, clip.bottom].map(|value| value as u32));
+        words.extend([u32::from(clip.field), u32::from(clip.keep_odd)]);
+        let image = self.color_image;
+        words.extend([image.address, image.width, image.size, image.format]);
+        words.extend([self.depth_image, self.fill_color]);
+        for stage in self.combine.0 {
+            words.extend(stage.rgb);
+            words.extend(stage.alpha);
+        }
+        for color in [
+            self.primitive,
+            self.environment,
+            self.key_center,
+            self.key_scale,
+        ] {
+            words.extend(color.map(|value| value as u32));
+        }
+        words.extend([self.k4, self.k5, self.primitive_lod_fraction].map(|value| value as u32));
+        for color in [self.blend_color, self.fog_color] {
+            words.extend(color.map(|value| value as u32));
+        }
+        words.extend(self.key_width.map(|value| value as u32));
+        words.extend([self.primitive_depth as u32, self.primitive_slope as u32]);
+        for tile in self.tiles {
+            words.extend([
+                tile.format,
+                tile.size,
+                tile.line,
+                tile.address,
+                tile.palette,
+            ]);
+            for axis in [tile.s, tile.t] {
+                words.extend([
+                    u32::from(axis.clamp),
+                    u32::from(axis.mirror),
+                    axis.mask,
+                    axis.shift,
+                ]);
+                words.extend([axis.low as u32, axis.high as u32]);
+            }
+        }
+        words.extend(self.convert.map(|value| value as u32));
+        words.extend([self.min_level as u32, self.frame]);
+        words
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +225,7 @@ impl Rdp {
             tiles: self.tiles,
             convert: self.convert,
             min_level: self.min_level,
+            frame: self.frame,
         }
     }
 
@@ -180,6 +251,7 @@ impl Rdp {
         self.tiles = state.tiles;
         self.convert = state.convert;
         self.min_level = state.min_level;
+        self.frame = state.frame;
     }
 }
 

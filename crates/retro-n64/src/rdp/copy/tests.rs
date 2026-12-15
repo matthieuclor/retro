@@ -80,22 +80,26 @@ fn replicates_small_texels_into_bytes() {
 
 #[test]
 fn masks_copied_bytes_by_alpha() {
-    let mut plain = Rdp::default();
+    let plain = Rdp::default();
     let mut compare = Rdp {
         modes: Modes(1 << ALPHA_COMPARE),
         ..Rdp::default()
     };
     compare.blend_color[3] = 0x80;
-    let mut dithered = Rdp {
+    let dithered = Rdp {
         modes: Modes((1 << ALPHA_COMPARE) | (1 << RANDOM_ALPHA)),
         ..Rdp::default()
     };
 
-    assert_eq!(plain.copy_mask(0, 2), 0xFF);
-    assert_eq!(compare.copy_mask(0x0001_0000_0001_0000, 2), 0xCC);
-    assert_eq!(compare.copy_mask(0x807F_FF00, 1), 0xCC);
-    assert_eq!(dithered.copy_mask(0x2688_6298, 1), 0xCF);
-    assert_eq!(compare.copy_mask(u64::MAX, 0), 0);
+    let threshold = noise(3, 5, 0, 3) & 0xFF;
+
+    assert_eq!(plain.copy_mask(0, 2, 0, 0), 0xFF);
+    assert_eq!(compare.copy_mask(0x0001_0000_0001_0000, 2, 0, 0), 0xCC);
+    assert_eq!(compare.copy_mask(0x807F_FF00, 1, 0, 0), 0xCC);
+    assert_ne!(threshold, 0);
+    assert_eq!(dithered.copy_mask(0xFFFF_FFFF, 1, 3, 5), 0xFF);
+    assert_eq!(dithered.copy_mask(0, 1, 3, 5), 0);
+    assert_eq!(compare.copy_mask(u64::MAX, 0, 0, 0), 0);
 }
 
 #[test]
