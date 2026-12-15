@@ -5,10 +5,14 @@ import { GpuVi } from "./vi.js";
 
 const RDRAM_BYTES = 8 * 1024 * 1024;
 const CLEAN = 4;
-const RAISE = 0.3;
-const LOWER = 0.75;
+const RAISE = 0.5;
+const LOWER = 0.9;
+const STRAINED = 0.6;
+const SLOWED = 0.95;
+const STEADY = 0.98;
 const HOLD = 30000;
 const SETTLE = 2000;
+const WARMUP = 750;
 
 export const AUTO = "auto";
 
@@ -60,7 +64,6 @@ class Display {
     this.renderer = new GpuRdp(device, new Uint8Array(RDRAM_BYTES), clean(), new Uint8Array(TMEM_WORDS * 2));
     this.vi = new GpuVi(device, format);
     this.mode = AUTO;
-    this.holds = new Map();
     this.changed = 0;
     this.onChange = () => {};
     this.reset();
@@ -73,6 +76,7 @@ class Display {
   reset() {
     this.renderer.reset(new Uint8Array(RDRAM_BYTES), clean(), new Uint8Array(TMEM_WORDS * 2));
     this.packets = 0;
+    this.holds = new Map();
     this.writes = [];
     this.reading = false;
     this.generation = (this.generation ?? 0) + 1;
@@ -154,22 +158,26 @@ class Display {
     return this.samples ? this.busy / this.samples : 0;
   }
 
-  adapt(now, budget) {
+  adapt(now, budget, speed) {
     const average = this.gpuTime();
     this.busy = 0;
     this.samples = 0;
-    if (this.mode !== AUTO || average === 0 || now - this.changed < SETTLE) {
+    if (this.mode !== AUTO || average === 0 || now - this.changed < WARMUP) {
       return;
     }
     const index = this.scales.indexOf(this.scale);
-    if (average > budget * LOWER && index > 0) {
-      this.holds.set(this.scale, now + HOLD);
+    const slowed = average > budget * LOWER || (speed < SLOWED && average > budget * STRAINED);
+    if (slowed && index > 0) {
+      const hold = this.holds.get(this.scale);
+      const length = hold ? hold.length * 2 : HOLD;
+      this.holds.set(this.scale, { until: now + length, length });
       this.#apply(this.scales[index - 1], now);
       this.onChange();
       return;
     }
     const next = this.scales[index + 1];
-    if (next && average < budget * RAISE && (this.holds.get(next) ?? 0) <= now) {
+    const held = (this.holds.get(next)?.until ?? 0) > now;
+    if (next && !held && now - this.changed >= SETTLE && average < budget * RAISE && speed >= STEADY) {
       this.#apply(next, now);
       this.onChange();
     }

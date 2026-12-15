@@ -207,7 +207,7 @@ function report(now) {
     mode: display?.mode ?? 1,
     gpuTime: display?.gpuTime() ?? 0,
   });
-  display?.adapt(now, 1000 / rate);
+  display?.adapt(now, 1000 / rate, stats.fields / seconds / rate);
   stats = freshStats(now);
 }
 
