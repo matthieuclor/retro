@@ -181,6 +181,8 @@ await player.load(rom, { name, save, pak });
 await player.stop();
 ```
 
+Keys come from `keymap(bindings)`, where `bindings` maps each control of `CONTROLS` (`a`, `start`, `stickUp`, `cLeft`…) to a `KeyboardEvent.code`; `DEFAULT_BINDINGS` gives the defaults. `setKeys` and `setAccessory` change them while a game runs. A standard gamepad works without setup. The package ships its TypeScript declarations.
+
 The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`), which `supported()` checks. The player loads one ROM, sends the cartridge save and the Controller Pak whenever they change and once more on `stop()`. Bundlers must leave the package out of dependency pre-bundling so the worker and WebAssembly URLs stay relative to it (`optimizeDeps.exclude` in Vite).
 
 ## Development

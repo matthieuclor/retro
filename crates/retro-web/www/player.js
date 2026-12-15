@@ -6,16 +6,46 @@ const RUMBLE_PULSE = 200;
 
 export const ACCESSORIES = { NONE: 0, CONTROLLER_PAK: 1, RUMBLE_PAK: 2 };
 
-export const DEFAULT_KEYS = {
-  buttons: {
-    KeyX: 0, KeyC: 2, KeyQ: 4, KeyE: 5, KeyZ: 6, Enter: 9,
-    KeyT: 12, KeyG: 13, KeyF: 14, KeyH: 15,
-  },
-  axes: {
-    ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [1, -1], ArrowDown: [1, 1],
-    KeyJ: [2, -1], KeyL: [2, 1], KeyI: [3, -1], KeyK: [3, 1],
-  },
+export const CONTROLS = {
+  a: { button: 0 },
+  b: { button: 2 },
+  z: { button: 6 },
+  l: { button: 4 },
+  r: { button: 5 },
+  start: { button: 9 },
+  dpadUp: { button: 12 },
+  dpadDown: { button: 13 },
+  dpadLeft: { button: 14 },
+  dpadRight: { button: 15 },
+  stickLeft: { axis: 0, direction: -1 },
+  stickRight: { axis: 0, direction: 1 },
+  stickUp: { axis: 1, direction: -1 },
+  stickDown: { axis: 1, direction: 1 },
+  cLeft: { axis: 2, direction: -1 },
+  cRight: { axis: 2, direction: 1 },
+  cUp: { axis: 3, direction: -1 },
+  cDown: { axis: 3, direction: 1 },
 };
+
+export const DEFAULT_BINDINGS = {
+  a: "KeyX", b: "KeyC", z: "KeyZ", l: "KeyQ", r: "KeyE", start: "Enter",
+  dpadUp: "KeyT", dpadDown: "KeyG", dpadLeft: "KeyF", dpadRight: "KeyH",
+  stickLeft: "ArrowLeft", stickRight: "ArrowRight", stickUp: "ArrowUp", stickDown: "ArrowDown",
+  cLeft: "KeyJ", cRight: "KeyL", cUp: "KeyI", cDown: "KeyK",
+};
+
+export function keymap(bindings) {
+  const keys = { buttons: {}, axes: {} };
+  for (const [control, code] of Object.entries(bindings)) {
+    const target = CONTROLS[control];
+    if (!target || !code) continue;
+    if ("button" in target) keys.buttons[code] = target.button;
+    else keys.axes[code] = [target.axis, target.direction];
+  }
+  return keys;
+}
+
+export const DEFAULT_KEYS = keymap(DEFAULT_BINDINGS);
 
 export function supported() {
   return globalThis.crossOriginIsolated === true;
@@ -23,7 +53,7 @@ export function supported() {
 
 export function createPlayer({
   canvas,
-  keys = DEFAULT_KEYS,
+  keys: initialKeys = DEFAULT_KEYS,
   accessory = ACCESSORIES.CONTROLLER_PAK,
   onStatus = () => {},
   onStats = () => {},
@@ -37,6 +67,7 @@ export function createPlayer({
   const axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
   const ring = createRing(RING_FRAMES);
   const held = new Set();
+  let keys = initialKeys;
   const offscreen = canvas.transferControlToOffscreen();
   const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
   let audio = null;
@@ -133,6 +164,10 @@ export function createPlayer({
       await audio.resume();
       const bytes = rom instanceof ArrayBuffer ? rom : await new Response(rom).arrayBuffer();
       worker.postMessage({ type: "load", name, rom: bytes, save, pak, rate: audio.sampleRate }, [bytes]);
+    },
+    setKeys(next) {
+      keys = next;
+      held.clear();
     },
     setAccessory(kind) {
       worker.postMessage({ type: "accessory", kind });

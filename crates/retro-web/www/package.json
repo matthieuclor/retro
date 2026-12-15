@@ -4,10 +4,14 @@
   "description": "Nintendo 64 emulator for the browser, built on WebAssembly",
   "type": "module",
   "exports": {
-    ".": "./player.js"
+    ".": {
+      "types": "./player.d.ts",
+      "default": "./player.js"
+    }
   },
   "files": [
     "player.js",
+    "player.d.ts",
     "worker.js",
     "thread.js",
     "audio.js",
@@ -21,5 +25,6 @@
     "type": "git",
     "url": "git+https://github.com/matthieuclor/retro.git",
     "directory": "crates/retro-web/www"
-  }
+  },
+  "types": "./player.d.ts"
 }
