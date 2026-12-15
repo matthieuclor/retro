@@ -52,7 +52,7 @@ export async function createDisplay(canvas) {
   return new Display(device, context, format);
 }
 
-export class Display {
+class Display {
   constructor(device, context, format) {
     this.device = device;
     this.context = context;
@@ -165,11 +165,13 @@ export class Display {
     if (average > budget * LOWER && index > 0) {
       this.holds.set(this.scale, now + HOLD);
       this.#apply(this.scales[index - 1], now);
+      this.onChange();
       return;
     }
     const next = this.scales[index + 1];
     if (next && average < budget * RAISE && (this.holds.get(next) ?? 0) <= now) {
       this.#apply(next, now);
+      this.onChange();
     }
   }
 
@@ -177,7 +179,6 @@ export class Display {
     if (scale !== this.scale) {
       this.renderer.setScale(scale);
       this.changed = now;
-      this.onChange();
     }
   }
 }

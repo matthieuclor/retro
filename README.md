@@ -181,7 +181,7 @@ await player.load(rom, { name, save, pak });
 await player.stop();
 ```
 
-Keys come from `keymap(bindings)`, where `bindings` maps each control of `CONTROLS` (`a`, `start`, `stickUp`, `cLeft`…) to a `KeyboardEvent.code`; `DEFAULT_BINDINGS` gives the defaults. `setKeys` and `setAccessory` change them while a game runs. A standard gamepad works without setup. The package ships its TypeScript declarations.
+Keys come from `keymap(bindings)`, where `bindings` maps each control of `CONTROLS` (`a`, `start`, `stickUp`, `cLeft`…) to a `KeyboardEvent.code`; `DEFAULT_BINDINGS` gives the defaults. `setKeys` and `setAccessory` change them while a game runs. A standard gamepad works without setup. Where WebGPU is available the worker renders on the GPU, otherwise it falls back to the software RDP (`gpu: false` forces it). `setScale(1 | 2 | 4 | 8 | SCALE_AUTO)` picks the resolution while a game runs; `onRenderer` lists the scales the device can hold, and in auto mode, the default, the worker raises the scale while the GPU work of a field stays under 30 % of its budget and lowers it above 75 %, reporting each change through `onScale` (for example `Auto (x4)`). The package ships its TypeScript declarations.
 
 The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`), which `supported()` checks. The player loads one ROM, sends the cartridge save and the Controller Pak whenever they change and once more on `stop()`. Bundlers must leave the package out of dependency pre-bundling so the worker and WebAssembly URLs stay relative to it (`optimizeDeps.exclude` in Vite).
 
