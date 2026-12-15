@@ -1,0 +1,37 @@
+---
+name: Release
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+env:
+  BINARYEN_VERSION: "134"
+jobs:
+  web:
+    name: Web package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Rust
+        run: rustup toolchain install
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Install wasm-opt
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz
+          echo "$PWD/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Build WebAssembly
+        run: bin/web
+      - name: Pack
+        working-directory: crates/retro-web/www
+        run: |
+          npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+          npm pack
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" crates/retro-web/www/retro-web-*.tgz --generate-notes

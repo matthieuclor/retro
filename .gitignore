@@ -1,3 +1,4 @@
 /target
 .DS_Store
 crates/retro-web/www/retro_web.wasm
+crates/retro-web/www/*.tgz

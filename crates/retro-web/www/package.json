@@ -1,0 +1,25 @@
+{
+  "name": "retro-web",
+  "version": "0.1.0",
+  "description": "Nintendo 64 emulator for the browser, built on WebAssembly",
+  "type": "module",
+  "exports": {
+    ".": "./player.js"
+  },
+  "files": [
+    "player.js",
+    "worker.js",
+    "thread.js",
+    "audio.js",
+    "ring.js",
+    "jit.js",
+    "wasi.js",
+    "retro_web.wasm"
+  ],
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matthieuclor/retro.git",
+    "directory": "crates/retro-web/www"
+  }
+}

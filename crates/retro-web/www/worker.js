@@ -1,6 +1,5 @@
 import { jitImports } from "./jit.js";
 import { Ring } from "./ring.js";
-import { openStorage } from "./storage.js";
 import { createMemory, threadSpawner, wasiImports } from "./wasi.js";
 
 const WASM = new URL("retro_web.wasm", import.meta.url);
@@ -27,21 +26,27 @@ let due = 0;
 let last = 0;
 let running = false;
 let stats = freshStats(0);
-let storage = null;
 let game = null;
 let accessory = CONTROLLER_PAK;
 let stored = { save: null, pak: null };
 let persisted = 0;
-let restoring = false;
 let rumbling = false;
 
-addEventListener("message", async ({ data }) => {
-  if (data.type === "init") await initialize(data);
-  if (data.type === "load") await load(data);
-  if (data.type === "accessory") await changeAccessory(data.kind);
+let queue = Promise.resolve();
+
+addEventListener("message", ({ data }) => {
+  queue = queue.then(() => handleMessage(data));
 });
 
-async function initialize({ canvas, input, audio }) {
+async function handleMessage(data) {
+  if (data.type === "init") await initialize(data);
+  if (data.type === "load") load(data);
+  if (data.type === "accessory") changeAccessory(data.kind);
+  if (data.type === "stop") stop();
+}
+
+async function initialize({ canvas, input, audio, accessory: kind }) {
+  accessory = kind;
   context = canvas.getContext("2d");
   pressed = new Int32Array(input, 0, 1);
   axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
@@ -57,12 +62,11 @@ async function initialize({ canvas, input, audio }) {
   wasm = instance.exports;
   wasm._initialize();
   handle = wasm.retro_new();
-  storage = await openStorage().catch(() => null);
-  postMessage({ type: "status", text: "Choose a ROM" });
+  postMessage({ type: "status", text: "Ready" });
 }
 
-async function load({ name, rom, rate }) {
-  if (game) await persist();
+function load({ name, rom, save, pak, rate }) {
+  if (game) persist();
   const bytes = new Uint8Array(rom);
   const pointer = wasm.retro_rom(handle, bytes.length);
   new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
@@ -72,9 +76,7 @@ async function load({ name, rom, rate }) {
   }
   outputRate = rate;
   wasm.retro_set_output_rate(handle, rate);
-  restoring = true;
-  await restore();
-  restoring = false;
+  restore(save, pak);
   silent = SILENT_FIELDS;
   due = 0;
   postMessage({ type: "status", text: name });
@@ -86,12 +88,9 @@ async function load({ name, rom, rate }) {
   }
 }
 
-async function restore() {
+function restore(save, pak) {
   game = wasm.retro_game(handle).toString(16).padStart(16, "0");
-  stored = {
-    save: (await storage?.read(`${game}/save`)) ?? null,
-    pak: (await storage?.read(`${game}/pak`)) ?? null,
-  };
+  stored = { save: bytesOf(save), pak: bytesOf(pak) };
   if (stored.save) {
     transfer(stored.save);
     wasm.retro_load_save(handle);
@@ -105,11 +104,21 @@ function applyAccessory() {
   wasm.retro_set_accessory(handle, 0, accessory);
 }
 
-async function changeAccessory(kind) {
+function changeAccessory(kind) {
   accessory = kind;
   if (!game) return;
-  await persist();
+  persist();
   applyAccessory();
+}
+
+function bytesOf(data) {
+  return data ? new Uint8Array(data).slice() : null;
+}
+
+function stop() {
+  if (game) persist();
+  running = false;
+  postMessage({ type: "stopped" });
 }
 
 function transfer(bytes) {
@@ -117,18 +126,17 @@ function transfer(bytes) {
   new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
 }
 
-async function persist() {
+function persist() {
   persisted = performance.now();
   const save = snapshot(wasm.retro_save(handle), wasm.retro_save_size(handle));
   const pak = snapshot(wasm.retro_pak(handle, 0), wasm.retro_pak_size(handle, 0));
-  const key = game;
   if (save && !same(save, stored.save)) {
     stored.save = save;
-    await storage?.write(`${key}/save`, save);
+    postMessage({ type: "save", bytes: save.slice() });
   }
   if (pak && !same(pak, stored.pak)) {
     stored.pak = pak;
-    await storage?.write(`${key}/pak`, pak);
+    postMessage({ type: "pak", bytes: pak.slice() });
   }
 }
 
@@ -141,12 +149,8 @@ function same(bytes, previous) {
 }
 
 function tick() {
+  if (!running) return;
   const now = performance.now();
-  if (restoring) {
-    last = now;
-    setTimeout(tick, TICK);
-    return;
-  }
   due = Math.min(due + ((now - last) / 1000) * wasm.retro_field_rate(handle), MAX_DUE);
   last = now;
   for (let fields = 0; fields < MAX_FIELDS && behind(); fields += 1) {
