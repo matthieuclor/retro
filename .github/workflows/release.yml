@@ -3,11 +3,17 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to package
+        required: true
 permissions:
   contents: write
 env:
   BINARYEN_VERSION: "134"
+  TAG: ${{ inputs.tag || github.ref_name }}
 jobs:
   web:
     name: Web package
@@ -16,6 +22,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
       - name: Setup Rust
         run: rustup toolchain install
       - name: Cache Rust
@@ -29,9 +37,15 @@ jobs:
       - name: Pack
         working-directory: crates/retro-web/www
         run: |
-          npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+          npm version --no-git-tag-version --allow-same-version "$TAG"
           npm pack
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" crates/retro-web/www/retro-web-*.tgz --generate-notes
+        run: |
+          package="crates/retro-web/www/retro-web-${TAG}.tgz"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$package" --clobber
+          else
+            gh release create "$TAG" "$package" --generate-notes
+          fi

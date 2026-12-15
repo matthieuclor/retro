@@ -162,10 +162,10 @@ No ROM, BIOS or firmware is included. Use dumps of games you own.
 
 ## Web package
 
-`crates/retro-web/www` is the `retro-web` npm package: the WebAssembly module, its workers and a `createPlayer` entry point. Pushing a `v*` tag builds it and attaches `retro-web-<version>.tgz` to the GitHub release, which a web app installs by URL:
+`crates/retro-web/www` is the `retro-web` npm package: the WebAssembly module, its workers and a `createPlayer` entry point. Pushing a `X.Y.Z` tag builds it (or running the Release workflow by hand on an existing tag) and attaches `retro-web-<version>.tgz` to the GitHub release, which a web app installs by URL:
 
 ```json
-{ "dependencies": { "retro-web": "https://github.com/matthieuclor/retro/releases/download/v0.1.0/retro-web-0.1.0.tgz" } }
+{ "dependencies": { "retro-web": "https://github.com/matthieuclor/retro/releases/download/0.1.0/retro-web-0.1.0.tgz" } }
 ```
 
 ```js
