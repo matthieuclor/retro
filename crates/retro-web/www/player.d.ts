@@ -6,6 +6,22 @@ export declare const ACCESSORIES: {
 
 export type Accessory = (typeof ACCESSORIES)[keyof typeof ACCESSORIES]
 
+export declare const SCALE_AUTO: 'auto'
+
+export type Scale = 1 | 2 | 4 | 8
+
+export type ScaleMode = Scale | typeof SCALE_AUTO
+
+export type Renderer = {
+  gpu: boolean
+  scales: Scale[]
+}
+
+export type ScaleChange = {
+  mode: ScaleMode
+  scale: Scale
+}
+
 export type Control =
   | 'a' | 'b' | 'z' | 'l' | 'r' | 'start'
   | 'dpadUp' | 'dpadDown' | 'dpadLeft' | 'dpadRight'
@@ -34,13 +50,21 @@ export type Stats = {
   clock: 'audio' | 'time'
   width: number
   height: number
+  gpu: boolean
+  scale: Scale
+  mode: ScaleMode
+  gpuTime: number
 }
 
 export type PlayerOptions = {
   canvas: HTMLCanvasElement
   keys?: Keys
   accessory?: Accessory
+  gpu?: boolean
+  scale?: ScaleMode
   onStatus?: (text: string) => void
+  onRenderer?: (renderer: Renderer) => void
+  onScale?: (change: ScaleChange) => void
   onStats?: (stats: Stats) => void
   onSave?: (bytes: Uint8Array) => void
   onPak?: (bytes: Uint8Array) => void
@@ -56,6 +80,7 @@ export type Player = {
   load: (rom: ArrayBuffer | Blob, options?: LoadOptions) => Promise<void>
   setKeys: (keys: Keys) => void
   setAccessory: (kind: Accessory) => void
+  setScale: (mode: ScaleMode) => void
   stop: () => Promise<void>
 }
 

@@ -40,6 +40,7 @@ use crate::{
     rdp::Footprint,
     rdram::Rdram,
     replay::{Capture, Recorder},
+    stream::Stream,
 };
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
@@ -91,6 +92,7 @@ pub struct Bus {
     code: Vec<u8>,
     dirty: Vec<u32>,
     recorder: Option<Box<Recorder>>,
+    stream: Option<Box<Stream>>,
 }
 
 impl Bus {
@@ -121,6 +123,7 @@ impl Bus {
             code: vec![0; ram.bytes() >> CODE_PAGE_SHIFT],
             dirty: Vec::new(),
             recorder: None,
+            stream: None,
         }
     }
 
@@ -345,9 +348,40 @@ impl Bus {
     }
 
     pub fn spawn_rdp(&mut self) {
+        if self.stream.is_some() {
+            return;
+        }
         if let Some(rdp) = self.rdp.take() {
             self.rdram.spawn(rdp);
         }
+    }
+
+    pub fn stream_rdp(&mut self) -> bool {
+        let Some(rdp) = self.rdp.as_mut().filter(|_| self.rdram.track()) else {
+            return false;
+        };
+        rdp.defer();
+        self.stream.get_or_insert_default();
+        true
+    }
+
+    pub fn stream_field(&mut self) {
+        let (Some(stream), Some(rdp)) = (&mut self.stream, &mut self.rdp) else {
+            return;
+        };
+        let scan = self.vi.scan().map(|scan| (scan.range(), scan.words()));
+        stream.end_field(&mut self.rdram, rdp, scan);
+    }
+
+    pub fn take_stream(&mut self) -> Vec<u8> {
+        self.stream
+            .as_mut()
+            .map(|stream| stream.take())
+            .unwrap_or_default()
+    }
+
+    pub fn write_back(&mut self, executed: u64, start: usize, data: &[u8]) {
+        self.rdram.write_back(executed, start, data);
     }
 
     pub(crate) fn rdram_size(&self) -> u32 {
@@ -553,6 +587,22 @@ pub(crate) mod tests {
         bus.capture_frame();
         assert!(bus.capture.is_empty());
         assert_eq!(bus.shown_frame().map(|frame| frame.width), Some(2));
+    }
+
+    #[test]
+    fn streams_the_scanned_framebuffer_with_each_field() {
+        use crate::stream::tests::decode;
+
+        let mut bus = bus();
+        assert!(bus.stream_rdp());
+        show_two_pixels(&mut bus, 0x0010_0000);
+        bus.stream_field();
+
+        let records = decode(&bus.take_stream());
+        let packet = records[0].batch().unwrap();
+        assert_eq!(packet.uploads[0].0, 0x0010_0000);
+        assert_eq!(packet.uploads[0].1[..4], [0xF8, 0x01, 0x07, 0xC1]);
+        assert_eq!(records[1].field().unwrap()[..3], [2, 2, 2]);
     }
 
     #[test]

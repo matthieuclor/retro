@@ -169,6 +169,10 @@ impl Rdp {
         self.batch.get_or_insert_default();
     }
 
+    pub(crate) fn pending(&self) -> bool {
+        self.batch.as_ref().is_some_and(|batch| !batch.is_empty())
+    }
+
     pub(crate) fn take_batch(&mut self) -> Batch {
         self.batch.as_mut().map(std::mem::take).unwrap_or_default()
     }

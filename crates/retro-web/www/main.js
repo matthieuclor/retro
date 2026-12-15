@@ -13,6 +13,7 @@ if (supported()) {
 async function start() {
   const storage = await openStorage().catch(() => null);
   let game = null;
+  const scale = document.getElementById("scale");
   const player = createPlayer({
     canvas: document.getElementById("screen"),
     accessory: ACCESSORIES.CONTROLLER_PAK,
@@ -20,8 +21,22 @@ async function start() {
       status.textContent = text === "Ready" ? "Choose a ROM" : text;
     },
     onStats: showStats,
+    onRenderer: ({ gpu, scales }) => {
+      scale.disabled = !gpu;
+      for (const option of scale.options) {
+        option.disabled = option.value !== "auto" && !scales.includes(Number(option.value));
+      }
+    },
+    onScale: ({ mode, scale: current }) => {
+      scale.value = String(mode);
+      scale.options[0].textContent = mode === "auto" ? `Auto (x${current})` : "Auto";
+    },
     onSave: (bytes) => storage?.write(`${game}/save`, bytes),
     onPak: (bytes) => storage?.write("pak", bytes),
+  });
+
+  scale.addEventListener("change", () => {
+    player.setScale(scale.value === "auto" ? "auto" : Number(scale.value));
   });
 
   document.getElementById("accessory").addEventListener("change", (event) => {
@@ -50,6 +65,8 @@ function showStats(stats) {
     ["Audio gaps/s", stats.gapsPerSecond.toFixed(0), stats.clock === "audio" && stats.gapsPerSecond > 0],
     ["Pacing", stats.clock, false],
     ["Resolution", `${stats.width}x${stats.height}`, false],
+    ["Renderer", stats.gpu ? (stats.mode === "auto" ? `GPU auto (x${stats.scale})` : `GPU x${stats.scale}`) : "software", false],
+    ["GPU time", `${stats.gpuTime.toFixed(1)} ms`, stats.gpu && stats.gpuTime > stats.budget],
   ];
   metrics.replaceChildren(
     ...rows.flatMap(([label, value, warning]) => {

@@ -6,6 +6,8 @@ const RUMBLE_PULSE = 200;
 
 export const ACCESSORIES = { NONE: 0, CONTROLLER_PAK: 1, RUMBLE_PAK: 2 };
 
+export const SCALE_AUTO = "auto";
+
 export const CONTROLS = {
   a: { button: 0 },
   b: { button: 2 },
@@ -55,7 +57,11 @@ export function createPlayer({
   canvas,
   keys: initialKeys = DEFAULT_KEYS,
   accessory = ACCESSORIES.CONTROLLER_PAK,
+  gpu = true,
+  scale = SCALE_AUTO,
   onStatus = () => {},
+  onRenderer = () => {},
+  onScale = () => {},
   onStats = () => {},
   onSave = () => {},
   onPak = () => {},
@@ -78,13 +84,15 @@ export function createPlayer({
 
   worker.onmessage = ({ data }) => {
     if (data.type === "status") onStatus(data.text);
+    if (data.type === "renderer") onRenderer({ gpu: data.gpu, scales: data.scales });
+    if (data.type === "scale") onScale({ mode: data.mode, scale: data.scale });
     if (data.type === "stats") onStats(data);
     if (data.type === "rumble") rumble(data.on);
     if (data.type === "save") onSave(data.bytes);
     if (data.type === "pak") onPak(data.bytes);
     if (data.type === "stopped") stopping?.();
   };
-  worker.postMessage({ type: "init", canvas: offscreen, input, audio: ring, accessory }, [offscreen]);
+  worker.postMessage({ type: "init", canvas: offscreen, input, audio: ring, accessory, gpu, scale }, [offscreen]);
 
   const keydown = (event) => {
     if (event.code in keys.buttons || event.code in keys.axes) {
@@ -171,6 +179,9 @@ export function createPlayer({
     },
     setAccessory(kind) {
       worker.postMessage({ type: "accessory", kind });
+    },
+    setScale(value) {
+      worker.postMessage({ type: "scale", scale: value });
     },
     async stop() {
       const stopped = new Promise((resolve) => {

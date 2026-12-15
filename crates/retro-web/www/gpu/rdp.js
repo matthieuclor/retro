@@ -302,6 +302,30 @@ export class GpuRdp {
     };
   }
 
+  async readRanges(ranges) {
+    const total = ranges.reduce((sum, [start, end]) => sum + (end - start) * 2, 0);
+    if (total === 0) {
+      return [];
+    }
+    const staging = this.#buffer(total, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
+    const encoder = this.device.createCommandEncoder();
+    let offset = 0;
+    for (const [start, end] of ranges) {
+      encoder.copyBufferToBuffer(this.rdram, start * 2, staging, offset, (end - start) * 2);
+      offset += (end - start) * 2;
+    }
+    this.device.queue.submit([encoder.finish()]);
+    const words = new Uint32Array((await this.#read(staging)).buffer);
+    staging.destroy();
+    offset = 0;
+    return ranges.map(([start, end]) => {
+      const count = (end - start) / 2;
+      const data = bytes(words.subarray(offset, offset + count));
+      offset += count;
+      return [start, data];
+    });
+  }
+
   scanout() {
     return { buffer: this.upscaled ?? this.rdram, scale: this.scale, size: this.size };
   }

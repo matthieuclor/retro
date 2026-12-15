@@ -1,12 +1,17 @@
 use std::{fmt, ops::Range};
 
-use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
+use crate::{
+    Frame, Rdp, bus,
+    rdp::{Footprint, State},
+    rdram::Rdram,
+    stream::Stream,
+};
 
 const BLOCK: usize = 64;
 const MAGIC: &[u8; 8] = b"N64RDP04";
 const GPU_MAGIC: &[u8; 8] = b"N64GPU05";
-const BATCH_RECORD: u32 = 0;
-const FIELD_RECORD: u32 = 1;
+pub(crate) const BATCH_RECORD: u32 = 0;
+pub(crate) const FIELD_RECORD: u32 = 1;
 const MEMORY: u8 = 1;
 const WORDS: u8 = 2;
 const FIELD: u8 = 3;
@@ -78,7 +83,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn put_u32(bytes: &mut Vec<u8>, value: u32) {
+pub(crate) fn put_u32(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
 
@@ -247,6 +252,52 @@ impl Capture {
         (check.bytes, check.passes)
     }
 
+    pub fn stream(&self) -> Vec<u8> {
+        let mut rdram = Rdram::new(self.rdram.len());
+        rdram.whole_mut().copy_from_slice(&self.rdram);
+        rdram.track();
+        rdram.sync(&(0..self.rdram.len()), 0, &mut Vec::new());
+        let state = State {
+            words: self.state.clone(),
+            tmem: self.tmem.clone(),
+            latches: self.latches.clone(),
+            frame: self.frame,
+        };
+        let mut rdp = Rdp::restore(self.hidden.clone(), &state, rdram.cells());
+        rdp.defer();
+        let mut footprint = Footprint::default();
+        for &word in &self.state {
+            footprint.push(word);
+        }
+        let mut stream = Stream::default();
+        for event in &self.events {
+            match event {
+                Event::Memory(runs) => {
+                    for (start, data) in runs {
+                        let start = *start as usize;
+                        if let Some(target) = rdram.view_mut(start..start + data.len()) {
+                            target.copy_from_slice(data);
+                        }
+                    }
+                }
+                Event::Words(words) => {
+                    for &word in words {
+                        if let Some(effects) = footprint.push(word) {
+                            stream.command(&mut rdram, &mut rdp, &effects);
+                        }
+                        rdp.push(word, rdram.cells());
+                    }
+                }
+                Event::Field(registers) => {
+                    let scan = bus::scan_of(*registers).map(|scan| (scan.range(), scan.words()));
+                    stream.end_field(&mut rdram, &mut rdp, scan);
+                }
+            }
+        }
+        stream.close(&rdp.take_batch());
+        stream.take()
+    }
+
     fn run(&self, deferred: bool, field: &mut dyn FnMut(Option<Frame>)) -> (Vec<u8>, Batches) {
         let mut rdram = Rdram::new(self.rdram.len());
         rdram.whole_mut().copy_from_slice(&self.rdram);
@@ -329,7 +380,7 @@ fn fnv(bytes: &[u8]) -> u32 {
     })
 }
 
-fn put_runs(bytes: &mut Vec<u8>, runs: &[(u32, Vec<u8>)]) {
+pub(crate) fn put_runs(bytes: &mut Vec<u8>, runs: &[(u32, Vec<u8>)]) {
     put_u32(bytes, runs.len() as u32);
     for (start, data) in runs {
         put_u32(bytes, *start);
@@ -337,7 +388,7 @@ fn put_runs(bytes: &mut Vec<u8>, runs: &[(u32, Vec<u8>)]) {
     }
 }
 
-fn put_words(bytes: &mut Vec<u8>, words: &[u32]) {
+pub(crate) fn put_words(bytes: &mut Vec<u8>, words: &[u32]) {
     put_u32(bytes, words.len() as u32);
     words.iter().for_each(|word| put_u32(bytes, *word));
 }

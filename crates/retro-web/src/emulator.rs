@@ -40,6 +40,8 @@ pub struct Emulator {
     audio: Vec<f32>,
     resampler: Resampler,
     output_rate: u32,
+    gpu: bool,
+    stream: Vec<u8>,
 }
 
 impl Emulator {
@@ -55,12 +57,29 @@ impl Emulator {
         self.console = Rom::parse(&self.rom).ok().map(|rom| {
             self.game = rom.header.check_code;
             let mut console = Console::new(&rom, RamSize::Expanded);
-            console.spawn_rdp();
+            if !(self.gpu && console.stream_rdp()) {
+                console.spawn_rdp();
+            }
             console
         });
         self.recompiler = recompiler();
         self.rom = Vec::new();
         self.console.is_some()
+    }
+
+    pub fn set_gpu(&mut self, enabled: bool) {
+        self.gpu = enabled;
+    }
+
+    pub fn stream(&self) -> &[u8] {
+        &self.stream
+    }
+
+    pub fn write_back(&mut self, executed: u64, start: usize) {
+        let bytes = std::mem::take(&mut self.transfer);
+        if let Some(console) = self.console.as_mut() {
+            console.write_back(executed, start, &bytes);
+        }
     }
 
     pub fn game(&self) -> u64 {
@@ -141,7 +160,10 @@ impl Emulator {
             return Status::Empty;
         };
         console.run_frame_with(self.recompiler.as_mut());
-        console.capture_frame();
+        self.stream = console.take_stream();
+        if !self.gpu {
+            console.capture_frame();
+        }
         let played: Vec<[f32; 2]> = console
             .drain_audio()
             .into_iter()
@@ -280,6 +302,25 @@ mod tests {
         assert_eq!((frame.width, frame.height), (1, 1));
         assert_eq!(emulator.audio(), [0.0; 4]);
         assert!(emulator.field_rate() > 0.0);
+    }
+
+    #[test]
+    fn streams_the_rdp_to_the_gpu_when_asked() {
+        let mut emulator = Emulator::default();
+        emulator.write_back(1, 0);
+        emulator.set_gpu(true);
+        let bytes = rom(&[LOOP, 0]);
+        emulator.rom_buffer(bytes.len()).copy_from_slice(&bytes);
+        assert!(emulator.load());
+
+        emulator.transfer_buffer(1)[0] = 0xAB;
+        emulator.write_back(1, 0x70_0000);
+        assert_eq!(emulator.run_frame(), Status::Running);
+
+        assert!(!emulator.stream().is_empty());
+        assert_eq!(emulator.frame(), None);
+        let console = emulator.console.as_ref().unwrap();
+        assert_eq!(console.bus().read_u8(0x70_0000), 0xAB);
     }
 
     #[test]

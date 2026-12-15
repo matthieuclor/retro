@@ -16,6 +16,9 @@ const CONTROLLER_PAK = 1;
 let wasm = null;
 let handle = 0;
 let context = null;
+let display = null;
+let width = 0;
+let height = 0;
 let image = null;
 let pressed = null;
 let axes = null;
@@ -42,12 +45,16 @@ async function handleMessage(data) {
   if (data.type === "init") await initialize(data);
   if (data.type === "load") load(data);
   if (data.type === "accessory") changeAccessory(data.kind);
+  if (data.type === "scale") display?.setMode(data.scale);
   if (data.type === "stop") stop();
 }
 
-async function initialize({ canvas, input, audio, accessory: kind }) {
+async function initialize({ canvas, input, audio, accessory: kind, gpu, scale }) {
   accessory = kind;
-  context = canvas.getContext("2d");
+  display = gpu && globalThis.navigator?.gpu ? await openDisplay(canvas) : null;
+  if (display) display.onChange = () => postMessage({ type: "scale", mode: display.mode, scale: display.scale });
+  display?.setMode(scale);
+  if (!display) context = canvas.getContext("2d");
   pressed = new Int32Array(input, 0, 1);
   axes = new Float32Array(input, Int32Array.BYTES_PER_ELEMENT, 4);
   ring = new Ring(audio);
@@ -62,6 +69,8 @@ async function initialize({ canvas, input, audio, accessory: kind }) {
   wasm = instance.exports;
   wasm._initialize();
   handle = wasm.retro_new();
+  wasm.retro_set_gpu(handle, display !== null);
+  postMessage({ type: "renderer", gpu: display !== null, scales: display?.scales ?? [1] });
   postMessage({ type: "status", text: "Ready" });
 }
 
@@ -70,6 +79,7 @@ function load({ name, rom, save, pak, rate }) {
   const bytes = new Uint8Array(rom);
   const pointer = wasm.retro_rom(handle, bytes.length);
   new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
+  display?.reset();
   if (!wasm.retro_load(handle)) {
     postMessage({ type: "status", text: `${name} is not an N64 ROM` });
     return;
@@ -85,6 +95,15 @@ function load({ name, rom, save, pak, rate }) {
     last = performance.now();
     stats = freshStats(last);
     tick();
+  }
+}
+
+async function openDisplay(canvas) {
+  try {
+    const { createDisplay } = await import("./gpu/display.js");
+    return await createDisplay(canvas);
+  } catch {
+    return null;
   }
 }
 
@@ -181,9 +200,14 @@ function report(now) {
     audio: (ring.buffered() / outputRate) * 1000,
     gapsPerSecond: (starved - stats.starved) / seconds,
     clock: silent < SILENT_FIELDS ? "audio" : "time",
-    width: wasm.retro_width(handle),
-    height: wasm.retro_height(handle),
+    width,
+    height,
+    gpu: display !== null,
+    scale: display?.scale ?? 1,
+    mode: display?.mode ?? 1,
+    gpuTime: display?.gpuTime() ?? 0,
   });
+  display?.adapt(now, 1000 / rate);
   stats = freshStats(now);
 }
 
@@ -196,6 +220,9 @@ function runField() {
   const start = performance.now();
   wasm.retro_input(handle, 0, Atomics.load(pressed, 0), ...axes);
   wasm.retro_run_frame(handle);
+  if (display) {
+    display.consume(new Uint8Array(wasm.memory.buffer, wasm.retro_stream(handle), wasm.retro_stream_size(handle)));
+  }
   const elapsed = performance.now() - start;
   stats.fields += 1;
   stats.busy += elapsed;
@@ -217,9 +244,13 @@ function runField() {
 }
 
 function draw() {
+  if (display) {
+    drawGpu();
+    return;
+  }
   wasm.retro_poll_frame(handle);
-  const width = wasm.retro_width(handle);
-  const height = wasm.retro_height(handle);
+  width = wasm.retro_width(handle);
+  height = wasm.retro_height(handle);
   if (!width || !height) return;
   if (context.canvas.width !== width || context.canvas.height !== height) {
     context.canvas.width = width;
@@ -230,4 +261,16 @@ function draw() {
   if (image?.width !== width || image?.height !== height) image = new ImageData(width, height);
   image.data.set(new Uint8Array(wasm.memory.buffer, pointer, width * height * 4));
   context.putImageData(image, 0, 0);
+}
+
+function drawGpu() {
+  const shown = display.present();
+  if (shown) {
+    ({ width, height } = shown);
+    stats.frames += 1;
+  }
+  display.readBack((executed, start, data) => {
+    transfer(data);
+    wasm.retro_write_back(handle, BigInt(executed), start);
+  });
 }

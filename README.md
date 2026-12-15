@@ -232,6 +232,12 @@ REPEAT=30 PROFILE=1 node gpu-check.mjs ~/captures/gpu/*.gpu
 SCALE=4 DUMP=/tmp/frames node gpu-check.mjs ~/captures/gpu/*.gpu
 ```
 
+In GPU mode (`retro_set_gpu` before `retro_load`) the core records RDP batches instead of running them and hands the worker a stream after each field (`retro_stream`): packets of memory uploads, an encoded batch and the ranges it writes, then the scan of the field. RDRAM pages start trapped; the first CPU, DMA or JIT store to one marks it written, and a command that reads or writes a written page first uploads the 64-byte blocks that changed since the GPU last saw them, splitting the batch if needed. What the GPU draws comes back with `retro_write_back`, which keeps any byte the CPU wrote since. `gpu_check` also writes this stream for each capture, and `STREAM=1` plays it through the renderer and compares every field:
+
+```bash
+STREAM=1 node gpu-check.mjs ~/captures/gpu/*.gpu
+```
+
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:
 
 ```bash

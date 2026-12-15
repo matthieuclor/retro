@@ -70,7 +70,7 @@ export class GpuVi {
       ],
     });
     this.pipelines = new Map();
-    this.groups = new Map();
+    this.groups = new WeakMap();
   }
 
   render(encoder, view, { buffer, scale, size }, scan) {

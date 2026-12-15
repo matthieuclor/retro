@@ -7,6 +7,7 @@ Object.assign(globalThis, globals);
 const { GpuRdp } = await import("./www/gpu/rdp.js");
 const { GpuVi } = await import("./www/gpu/vi.js");
 const { DRAW_WORDS, LOAD_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
+const { records } = await import("./www/gpu/stream.js");
 
 const MAGIC = "N64GPU05";
 const FIELD_RECORD = 1;
@@ -241,6 +242,73 @@ async function check(device, path) {
   return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches, timings, steady, fields, fieldsMatching };
 }
 
+async function checkStream(device, path) {
+  const reader = new Reader(new Uint8Array(await readFile(path)));
+  reader.offset = 8;
+  const rdram = reader.block().slice();
+  const hidden = reader.block().slice();
+  const tmem = reader.block().slice();
+  const expected = [];
+  while (!reader.done) {
+    if (reader.u32() === FIELD_RECORD) {
+      expected.push({ scan: Array.from({ length: 9 }, () => reader.u32()), hash: reader.u32() });
+      continue;
+    }
+    reader.runs();
+    for (let index = 0; index < 6; index += 1) reader.words();
+    reader.runs();
+    reader.runs();
+    reader.u32();
+    reader.u32();
+    reader.block();
+  }
+  const renderer = new GpuRdp(device, rdram, hidden, tmem, { scale });
+  const vi = new GpuVi(device, "rgba8unorm");
+  const stream = new Uint8Array(await readFile(path.replace(/\.gpu$/, ".stream")));
+  let packets = 0;
+  let uploaded = 0;
+  let written = 0;
+  let fields = 0;
+  let visible = 0;
+  let matching = 0;
+  let failure = null;
+  for (const record of records(stream)) {
+    if (record.field) {
+      const { scan, hash } = expected[fields] ?? { scan: [], hash: -1 };
+      if (record.field.some((word, index) => word !== scan[index]) && !failure) {
+        failure = `field ${fields}: scan differs`;
+      }
+      if (record.field[0] > 0) {
+        const { pixels } = await scanout(device, vi, renderer.nativeScanout(), record.field);
+        visible += 1;
+        if (fnv(pixels) === hash) {
+          matching += 1;
+        } else if (!failure) {
+          failure = `field ${fields}: pixels differ`;
+        }
+      }
+      fields += 1;
+      continue;
+    }
+    device.pushErrorScope("validation");
+    renderer.upload(record.uploads);
+    renderer.run(record.batch);
+    const error = await device.popErrorScope();
+    if (error) {
+      throw new Error(`${path}: packet ${packets}: ${error.message}`);
+    }
+    packets += 1;
+    uploaded += record.uploads.reduce((total, [, data]) => total + data.length, 0);
+    for (let index = 0; index < record.writes.length; index += 2) {
+      written += record.writes[index + 1] - record.writes[index];
+    }
+  }
+  if (fields !== expected.length && !failure) {
+    failure = `${fields} fields instead of ${expected.length}`;
+  }
+  return { name: basename(path, ".gpu"), packets, fields, visible, matching, failure, uploaded, written };
+}
+
 const paths = process.argv.slice(2);
 if (paths.length === 0) {
   console.error("usage: node gpu-check.mjs <check file>...");
@@ -260,7 +328,16 @@ const device = await adapter.requestDevice({
   },
 });
 let failed = false;
-for (const path of paths) {
+for (const path of process.env.STREAM === "1" ? paths : []) {
+  const result = await checkStream(device, path);
+  failed ||= result.matching !== result.visible || result.failure !== null;
+  const perField = (bytes) => `${(bytes / result.fields / 1024).toFixed(0).padStart(5)} KB`;
+  console.log(
+    `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.visible).padEnd(3)} fields ${String(result.packets).padStart(4)} packets upload ${perField(result.uploaded)} written ${perField(result.written)} per field` +
+      (result.failure ? `  ${result.failure}` : ""),
+  );
+}
+for (const path of process.env.STREAM === "1" ? [] : paths) {
   const result = await check(device, path);
   failed ||= result.matching !== result.batches || result.fieldsMatching !== result.fields;
   console.log(

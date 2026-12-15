@@ -133,6 +133,11 @@ impl Bus {
                 }
                 recorder.word(word);
             }
+            if let (Some(stream), Some(rdp), Some(effects)) =
+                (&mut self.stream, &mut self.rdp, &footprint)
+            {
+                stream.command(&mut self.rdram, rdp, effects);
+            }
             if let Some(effects) = &footprint {
                 self.rdram.issue(effects);
                 for range in effects.writes.iter().flatten() {
@@ -145,7 +150,7 @@ impl Bus {
             }
             match &mut self.rdp {
                 Some(rdp) => {
-                    if rdp.push(word, self.rdram.cells()) {
+                    if rdp.push(word, self.rdram.cells()) && self.stream.is_none() {
                         self.rdram.complete();
                         if let Some(recorder) = &mut self.recorder {
                             for range in footprint
@@ -218,6 +223,57 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0x1000, 0x1030, 0x1030]
         );
+    }
+
+    #[test]
+    fn streams_commands_after_the_cpu_writes_they_depend_on() {
+        use crate::stream::tests::decode;
+
+        let mut bus = bus();
+        bus.write_u32(0, 0x1234_5678);
+        assert!(bus.stream_rdp());
+        assert!(bus.stream_rdp());
+        bus.spawn_rdp();
+        load(&mut bus, 0x1000);
+        bus.write_u64(0x1030, 0x3F10_0003_0000_4000);
+        bus.write_u64(0x1038, COMMANDS[4]);
+
+        bus.write_u32(DP, 0x1000);
+        bus.write_u32(DP + 4, 0x1000 + 48);
+        bus.write_u32(0x4000, 0x9ABC_DEF0);
+        bus.write_u32(DP + 4, 0x1000 + 64);
+        bus.tick(60);
+        bus.stream_field();
+
+        assert_eq!(bus.read_u64(0), 0x1234_5678_0000_0000);
+        assert_eq!(bus.register(Interface::Mi, 2), mi::DP);
+        let records = decode(&bus.take_stream());
+        assert_eq!(records.len(), 3);
+        let (first, second) = (records[0].batch().unwrap(), records[1].batch().unwrap());
+        let scan = records[2].field().unwrap();
+        assert_eq!(first.uploads[0].0, 0);
+        assert_eq!(first.uploads[0].1[..4], [0x12, 0x34, 0x56, 0x78]);
+        assert_eq!(first.words[1].len(), second.words[1].len());
+        assert_eq!(
+            second.uploads,
+            [(0x4000, [&[0x9A, 0xBC, 0xDE, 0xF0][..], &[0; 60]].concat())]
+        );
+        assert_eq!(first.writes[0], 0);
+        assert_eq!(second.writes[0], 0x4000);
+        assert_eq!(scan, [0; 9]);
+
+        bus.write_back(2, 0, &[0xAA, 0xBB]);
+        assert_eq!(bus.read_u32(0), 0xAABB_5678);
+    }
+
+    #[test]
+    fn refuses_to_stream_once_the_rdp_thread_runs() {
+        let mut bus = bus();
+        bus.spawn_rdp();
+
+        assert!(!bus.stream_rdp());
+        bus.stream_field();
+        assert!(bus.take_stream().is_empty());
     }
 
     #[test]

@@ -292,3 +292,41 @@ fn merges_adjacent_changed_blocks() {
         ]
     );
 }
+
+#[test]
+fn streams_packets_with_the_cpu_writes_each_command_reads() {
+    use crate::stream::tests::decode;
+
+    let mut registers = [0; 16];
+    registers[0] = 2;
+    registers[1] = 0x100;
+    registers[9] = 1;
+    registers[10] = 2;
+    registers[12] = 0x400;
+    registers[13] = 0x400;
+    let capture = Capture {
+        rdram: vec![0; 0x1000],
+        state: vec![FIRST[0], FIRST[1], FIRST[2]],
+        events: vec![
+            Event::Memory(vec![(0x40, vec![7; 64]), (0x1000, vec![1; 64])]),
+            Event::Words(vec![FIRST[3], FIRST[4]]),
+            Event::Memory(vec![(0x100, vec![8; 64])]),
+            Event::Field(registers),
+            Event::Words(SECOND.to_vec()),
+            Event::Words(vec![0x2400_0000_0000_0000, 0]),
+        ],
+        ..Capture::default()
+    };
+
+    let records = decode(&capture.stream());
+
+    let packets: Vec<_> = records.iter().filter_map(|record| record.batch()).collect();
+    let fields: Vec<_> = records.iter().filter_map(|record| record.field()).collect();
+    assert_eq!(packets.len(), 3);
+    assert_eq!(packets[0].uploads, [(0x40, vec![7; 64])]);
+    assert_eq!(packets[1].uploads, [(0x100, vec![8; 64])]);
+    assert!(packets[1].words[1].is_empty());
+    assert_eq!(packets[2].words[1].len(), packets[0].words[1].len() * 2);
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0][..5], [1, 1, 2, 0x100, 0]);
+}

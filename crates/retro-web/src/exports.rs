@@ -22,6 +22,26 @@ pub extern "C" fn retro_load(handle: *mut Emulator) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn retro_set_gpu(handle: *mut Emulator, enabled: bool) {
+    emulator(handle).set_gpu(enabled);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_stream(handle: *mut Emulator) -> *const u8 {
+    emulator(handle).stream().as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_stream_size(handle: *mut Emulator) -> usize {
+    emulator(handle).stream().len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn retro_write_back(handle: *mut Emulator, executed: u64, start: usize) {
+    emulator(handle).write_back(executed, start);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn retro_game(handle: *mut Emulator) -> u64 {
     emulator(handle).game()
 }

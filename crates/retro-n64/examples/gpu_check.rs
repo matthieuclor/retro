@@ -16,6 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_or_else(|| path.clone(), |stem| stem.to_string_lossy().into_owned());
         let target = Path::new(&output).join(format!("{stem}.gpu"));
         std::fs::write(&target, &bytes)?;
+        std::fs::write(
+            Path::new(&output).join(format!("{stem}.stream")),
+            capture.stream(),
+        )?;
         println!("{stem:<24} {passes:>5} batches {:>9} bytes", bytes.len());
     }
     Ok(())

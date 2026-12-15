@@ -14,6 +14,7 @@ mod replay;
 mod rom;
 mod rsp;
 mod save;
+mod stream;
 
 pub use address::physical_address;
 pub use bus::{Bus, Interface, RamSize};

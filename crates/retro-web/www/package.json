@@ -18,6 +18,7 @@
     "ring.js",
     "jit.js",
     "wasi.js",
+    "gpu/*.js",
     "retro_web.wasm"
   ],
   "sideEffects": false,

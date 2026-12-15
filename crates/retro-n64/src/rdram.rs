@@ -22,6 +22,10 @@ pub(crate) const PAGE_SHIFT: u32 = 10;
 const SETTLED: usize = 0;
 const WRITTEN: usize = 1;
 const SPINS: u32 = 64;
+const CLEAN: u64 = u64::MAX;
+pub(crate) const BLOCK: usize = 64;
+
+pub(crate) type Runs = Vec<(u32, Vec<u8>)>;
 
 pub(crate) struct Cells(Box<[UnsafeCell<u8>]>);
 
@@ -173,6 +177,12 @@ pub(crate) struct Rdram {
     touched: usize,
     issued: u64,
     worker: Option<Worker>,
+    tracker: Option<Box<Tracker>>,
+}
+
+struct Tracker {
+    shadow: Vec<u8>,
+    uploaded: Vec<u64>,
 }
 
 impl Rdram {
@@ -190,6 +200,7 @@ impl Rdram {
             touched: WRITTEN + pages,
             issued: 0,
             worker: None,
+            tracker: None,
         }
     }
 
@@ -240,6 +251,11 @@ impl Rdram {
 
     pub(crate) fn whole_mut(&mut self) -> &mut [u8] {
         self.wait(self.issued);
+        if self.tracker.is_some() {
+            self.fences[self.touched..]
+                .iter()
+                .for_each(|fence| fence.set(0));
+        }
         unsafe { self.shared.cells.bytes_mut(0..self.len()) }.unwrap_or_default()
     }
 
@@ -249,6 +265,9 @@ impl Rdram {
     }
 
     pub(crate) fn issue(&mut self, effects: &Effects) {
+        if self.tracker.is_some() {
+            return;
+        }
         self.issued += 1;
         let issued = self.issued;
         if let Some(range) = &effects.reads {
@@ -310,6 +329,73 @@ impl Rdram {
         self.worker = Some(Worker::spawn(rdp, Arc::clone(&self.shared)));
     }
 
+    pub(crate) fn track(&mut self) -> bool {
+        if self.worker.is_some() {
+            return false;
+        }
+        let pages = self.fences.len() - self.touched;
+        self.tracker.get_or_insert_with(|| {
+            Box::new(Tracker {
+                shadow: vec![0; pages << PAGE_SHIFT],
+                uploaded: vec![0; pages],
+            })
+        });
+        self.fences[self.touched..]
+            .iter()
+            .for_each(|fence| fence.set(0));
+        true
+    }
+
+    pub(crate) fn sync(&mut self, range: &Range<usize>, packet: u64, runs: &mut Runs) {
+        let end = range.end.min(self.len());
+        let Some(tracker) = self.tracker.as_deref_mut().filter(|_| range.start < end) else {
+            return;
+        };
+        let bytes =
+            unsafe { self.shared.cells.bytes(0..self.shared.cells.len()) }.unwrap_or_default();
+        for page in range.start >> PAGE_SHIFT..=(end - 1) >> PAGE_SHIFT {
+            let fence = &self.fences[self.touched + page];
+            if fence.get() == CLEAN {
+                continue;
+            }
+            fence.set(CLEAN);
+            tracker.uploaded[page] = packet;
+            let first = page << PAGE_SHIFT;
+            let last = (first + (1 << PAGE_SHIFT)).min(bytes.len());
+            for offset in (first..last).step_by(BLOCK) {
+                let block = offset..(offset + BLOCK).min(last);
+                if bytes[block.clone()] == tracker.shadow[block.clone()] {
+                    continue;
+                }
+                tracker.shadow[block.clone()].copy_from_slice(&bytes[block.clone()]);
+                match runs.last_mut() {
+                    Some((start, data)) if *start as usize + data.len() == offset => {
+                        data.extend_from_slice(&bytes[block]);
+                    }
+                    _ => runs.push((offset as u32, bytes[block].to_vec())),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn write_back(&mut self, executed: u64, start: usize, data: &[u8]) {
+        let end = start.saturating_add(data.len()).min(self.len());
+        let Some(tracker) = self.tracker.as_deref_mut() else {
+            return;
+        };
+        let cells = unsafe { self.shared.cells.bytes_mut(start.min(end)..end) }.unwrap_or_default();
+        let shadow = &mut tracker.shadow[start.min(end)..end];
+        for (index, ((cell, kept), &value)) in cells.iter_mut().zip(shadow).zip(data).enumerate() {
+            if tracker.uploaded[(start + index) >> PAGE_SHIFT] > executed {
+                continue;
+            }
+            if *cell == *kept {
+                *cell = value;
+            }
+            *kept = value;
+        }
+    }
+
     fn mark(&mut self, range: &Range<usize>, write: bool, issued: u64) {
         let end = range.end.min(self.len());
         if range.start >= end {
@@ -329,7 +415,7 @@ impl Rdram {
         let fence = |offset: usize| self.fences[table + (offset >> PAGE_SHIFT)].get();
         let fence = fence(start).max(fence(end - 1));
         if fence > self.fences[SETTLED].get() {
-            self.wait(fence);
+            self.settle(table, start..end, fence);
         }
     }
 
@@ -340,8 +426,17 @@ impl Rdram {
         let pages = table + (range.start >> PAGE_SHIFT)..=table + ((range.end - 1) >> PAGE_SHIFT);
         let fence = self.fences[pages].iter().map(Cell::get).max().unwrap_or(0);
         if fence > self.fences[SETTLED].get() {
-            self.wait(fence);
+            self.settle(table, range.clone(), fence);
         }
+    }
+
+    #[cold]
+    fn settle(&self, table: usize, range: Range<usize>, fence: u64) {
+        if self.tracker.is_none() {
+            return self.wait(fence);
+        }
+        let pages = table + (range.start >> PAGE_SHIFT)..=table + ((range.end - 1) >> PAGE_SHIFT);
+        self.fences[pages].iter().for_each(|fence| fence.set(0));
     }
 
     #[cold]

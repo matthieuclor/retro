@@ -142,3 +142,80 @@ fn flushes_queued_words_before_waiting() {
 
     assert_eq!(rdram.whole_mut()[..4], [0xAA, 0xBB, 0xCC, 0xDD]);
 }
+
+#[test]
+fn tracks_pages_written_since_their_last_upload() {
+    let mut rdram = Rdram::new(0x1000);
+    assert!(rdram.store(0x10, [1, 2]));
+    assert!(rdram.track());
+    let mut runs = Vec::new();
+
+    rdram.sync(&(0..0x800), 1, &mut runs);
+    assert_eq!(runs, [(0, [&[0; 16][..], &[1, 2], &[0; 46]].concat())]);
+
+    runs.clear();
+    rdram.sync(&(0..0x800), 2, &mut runs);
+    rdram.sync(&(0x900..0x900), 2, &mut runs);
+    rdram.sync(&(0x2000..0x3000), 2, &mut runs);
+    assert!(runs.is_empty());
+
+    assert!(rdram.store(0x7FF, [3]));
+    assert!(rdram.store(0x800, [4]));
+    rdram.view_mut(0x440..0x441).unwrap()[0] = 5;
+    rdram.sync(&(0x400..0xC00), 3, &mut runs);
+    assert_eq!(
+        runs,
+        [
+            (0x440, [&[5][..], &[0; 63]].concat()),
+            (0x7C0, [&[0; 63][..], &[3, 4], &[0; 63]].concat())
+        ]
+    );
+    assert!(rdram.load::<1>(0x800).is_some());
+}
+
+#[test]
+fn writes_back_what_the_gpu_drew_unless_the_cpu_wrote_it_since() {
+    let mut rdram = Rdram::new(0x1000);
+    rdram.write_back(1, 0, &[9]);
+    assert_eq!(rdram.whole()[0], 0);
+    assert!(rdram.track());
+    rdram.sync(&(0..0x1000), 1, &mut Vec::new());
+
+    assert!(rdram.store(1, [7]));
+    assert!(rdram.store(0x500, [8]));
+    rdram.sync(&(0x400..0x800), 3, &mut Vec::new());
+    rdram.write_back(2, 0, &[1, 2, 3]);
+    rdram.write_back(2, 0x3FF, &[4, 5]);
+    rdram.write_back(2, 0xFFF, &[6, 6]);
+    rdram.write_back(2, 0x2000, &[6]);
+
+    assert_eq!(rdram.whole()[..3], [1, 7, 3]);
+    assert_eq!(rdram.whole()[0x3FF..0x401], [4, 0]);
+    assert_eq!(rdram.whole()[0xFFF], 6);
+
+    let mut runs = Vec::new();
+    rdram.sync(&(0..0x400), 4, &mut runs);
+    assert_eq!(runs, [(0, [&[1, 7, 3][..], &[0; 61]].concat())]);
+}
+
+#[test]
+fn refuses_to_track_beside_the_rdp_thread_and_marks_everything_on_bulk_writes() {
+    let mut rdram = Rdram::new(0x800);
+    assert!(rdram.track());
+    rdram.sync(&(0..0x800), 1, &mut Vec::new());
+    rdram.issue(&Effects {
+        reads: Some(0..0x800),
+        writes: [None, None],
+        sync: false,
+        clocks: 0,
+    });
+
+    rdram.whole_mut()[0x500] = 1;
+    let mut runs = Vec::new();
+    rdram.sync(&(0..0x800), 2, &mut runs);
+    assert_eq!(runs.len(), 1);
+
+    let mut threaded = Rdram::new(0x800);
+    threaded.spawn(Box::default());
+    assert!(!threaded.track());
+}

@@ -60,6 +60,18 @@ impl Console {
         self.bus.spawn_rdp();
     }
 
+    pub fn stream_rdp(&mut self) -> bool {
+        self.bus.stream_rdp()
+    }
+
+    pub fn take_stream(&mut self) -> Vec<u8> {
+        self.bus.take_stream()
+    }
+
+    pub fn write_back(&mut self, executed: u64, start: usize, data: &[u8]) {
+        self.bus.write_back(executed, start, data);
+    }
+
     pub fn set_controller(&mut self, port: usize, controller: Option<Controller>) {
         self.bus.set_controller(port, controller);
     }
@@ -301,6 +313,7 @@ impl Console {
     pub fn run_frame_with(&mut self, recompiler: Option<&mut Recompiler>) {
         self.advance(u64::MAX, recompiler);
         self.bus.record_field();
+        self.bus.stream_field();
     }
 
     pub fn start_recording(&mut self) -> bool {
@@ -347,6 +360,19 @@ pub(crate) mod tests {
         console.cpu = Cpu::boot(0x8000_0400);
         console.cpu.warm(0x8000_0400, program.len());
         console
+    }
+
+    #[test]
+    fn streams_the_rdp_for_the_gpu() {
+        let mut console = console(&[]);
+
+        assert!(console.stream_rdp());
+        console.write_back(1, 0x20_0000, &[0xAB]);
+        console.run(100);
+        console.run_frame();
+
+        assert_eq!(console.bus().read_u8(0x20_0000), 0xAB);
+        assert!(!console.take_stream().is_empty());
     }
 
     #[test]
