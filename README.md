@@ -213,7 +213,7 @@ cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/capture
 cargo run --release -p retro-n64 --example deferred -- ~/captures/*.rdp
 ```
 
-The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` keeps the batch operations the shaders support so far (fill and copy modes, texture loads), runs them through the software RDP and writes, for each batch, the memory uploads, the encoded batch, the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. Texture loads run on the GPU too, in one workgroup per group of loads, each load writing a texture memory snapshot that later draws read:
+The WebGPU renderer in `crates/retro-web/www/gpu` is checked the same way. `gpu_check` runs each batch through the software RDP and writes the memory uploads, the encoded batch (draws binned per 8x8 tile), the memory it must leave and the texture memory. `gpu-check.mjs` runs the same batches through the WGSL shaders with [Dawn](https://github.com/dawn-gpu/node-webgpu) and compares both byte for byte. Texture loads run on the GPU too, in one workgroup per group of loads, each load writing a texture memory snapshot that later draws read. Each pixel is shaded by its own invocation, which recomputes what the RDP pipeline carries from the previous pixel; the few states that feed a pixel's result into the next one run each row in order:
 
 ```bash
 cargo run --release -p retro-n64 --example gpu_check -- ~/captures/gpu ~/captures/*.rdp

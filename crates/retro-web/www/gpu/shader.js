@@ -1,7 +1,10 @@
+import { SHADE_WGSL } from "./shade.js";
+import { TEXTURE_WGSL } from "./texture.js";
+
 export const STATE_WORDS = 204;
 export const DRAW_WORDS = 36;
 export const SPAN_WORDS = 24;
-export const PASS_WORDS = 6;
+export const PASS_WORDS = 8;
 export const LOAD_WORDS = 12;
 export const SEGMENT_WORDS = 4;
 export const TMEM_WORDS = 2048;
@@ -50,14 +53,15 @@ const TEXTURE: u32 = 5u;
 const POINTS = array<i32, 64>(${table(POINTS)});
 const SLOPES = array<i32, 64>(${table(SLOPES)});
 
-struct Pass {
+struct Record {
   first: u32,
   count: u32,
   left: u32,
   top: u32,
   right: u32,
   bottom: u32,
-  reserved: vec2<u32>,
+  mode: u32,
+  bins: u32,
 }
 
 struct Qword {
@@ -70,9 +74,10 @@ struct Qword {
 @group(0) @binding(2) var<storage, read> states: array<u32>;
 @group(0) @binding(3) var<storage, read> draws: array<u32>;
 @group(0) @binding(4) var<storage, read> spans: array<u32>;
-@group(0) @binding(5) var<uniform> pass_info: Pass;
+@group(0) @binding(5) var<uniform> pass_info: Record;
 @group(0) @binding(6) var<storage, read> loads: array<u32>;
 @group(0) @binding(7) var<storage, read_write> tmem: array<u32>;
+@group(0) @binding(8) var<storage, read> bins: array<u32>;
 
 var<workgroup> work: array<u32, ${TMEM_WORDS}>;
 var<workgroup> owner: array<atomic<u32>, ${TMEM_WORDS}>;
@@ -251,20 +256,22 @@ fn saturate(coordinate: i32) -> i32 {
   return coordinate & 0xFFFF;
 }
 
-fn divided(state: u32, s: i32, t: i32, w: i32) -> vec2<i32> {
-  let ss = s >> 16u;
-  let tt = t >> 16u;
-  let ww = w >> 16u;
+fn divide_position(state: u32, position: vec3<i32>) -> vec2<i32> {
+  let ss = position.x >> 16u;
+  let tt = position.y >> 16u;
+  let ww = position.z >> 16u;
   if (!flag(state, 51u)) {
-    return vec2<i32>(saturate(signed16(ss) & 0x1FFFF), saturate(signed16(tt) & 0x1FFFF));
+    return vec2<i32>(signed16(ss) & 0x1FFFF, signed16(tt) & 0x1FFFF);
   }
   let carry = signed16(ww) <= 0;
   let inverse = reciprocal(ww);
   let shift = u32(inverse.x);
-  return vec2<i32>(
-    saturate(project(signed16(ss) * inverse.y, shift, carry)),
-    saturate(project(signed16(tt) * inverse.y, shift, carry)),
-  );
+  return vec2<i32>(project(signed16(ss) * inverse.y, shift, carry), project(signed16(tt) * inverse.y, shift, carry));
+}
+
+fn divided(state: u32, s: i32, t: i32, w: i32) -> vec2<i32> {
+  let coordinates = divide_position(state, vec3<i32>(s, t, w));
+  return vec2<i32>(saturate(coordinates.x), saturate(coordinates.y));
 }
 
 fn tile_word(state: u32, tile: u32, offset: u32) -> u32 {
@@ -532,26 +539,70 @@ fn copy_pixel(draw: u32, state: u32, span: u32, x: i32, y: i32) {
   }
 }
 
+fn flat_pixel(draw: u32, state: u32, span: u32, cycle: u32, x: i32, y: i32) {
+  if (cycle == COPY) {
+    copy_pixel(draw, state, span, x, y);
+  } else if (covers(draw, span, x)) {
+    fill(state, states[state + 9u] * u32(y) + u32(x));
+  }
+}
+
+fn shade_pixel(row: Row, cycle: u32, index: i32, carry: Carry) -> Carry {
+  if (cycle == 0u) {
+    return shade_one(row, index, carry);
+  }
+  return shade_two(row, index, carry);
+}
+
 @compute @workgroup_size(${TILE}, ${TILE})
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let x = pass_info.left + id.x;
-  let y = pass_info.top + id.y;
-  if (x > pass_info.right || y > pass_info.bottom) {
+fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+  let x = i32(pass_info.left + id.x);
+  let y = i32(pass_info.top + id.y);
+  if (x > i32(pass_info.right) || y > i32(pass_info.bottom)) {
     return;
   }
-  for (var index = pass_info.first; index < pass_info.first + pass_info.count; index++) {
-    let draw = index * DRAW_WORDS;
-    let found = span_at(draw, i32(y));
+  let columns = (pass_info.right - pass_info.left) / ${TILE}u + 1u;
+  let bin = pass_info.bins + group.y * columns + group.x;
+  for (var entry = bins[bin]; entry < bins[bin + 1u]; entry++) {
+    let draw = bins[entry] * DRAW_WORDS;
+    let found = span_at(draw, y);
     if (found < 0) {
       continue;
     }
     let span = u32(found);
     let state = draws[draw] * STATE_WORDS;
     let cycle = (states[state + 1u] >> 20u) & 3u;
-    if (cycle == COPY) {
-      copy_pixel(draw, state, span, i32(x), i32(y));
-    } else if (covers(draw, span, i32(x))) {
-      fill(state, states[state + 9u] * y + x);
+    if (cycle >= COPY) {
+      flat_pixel(draw, state, span, cycle, x, y);
+      continue;
+    }
+    let flip = draws[draw + 1u] != 0u;
+    let right = i32(spans[span + 2u]);
+    let step = select(right - x, x - right, flip);
+    let length = select(right - i32(spans[span + 1u]), i32(spans[span + 1u]) - right, flip);
+    if (step < 0 || step > length) {
+      continue;
+    }
+    var carry: Carry;
+    shade_pixel(row_of(draw, span, y), cycle, step, carry);
+  }
+}
+
+@compute @workgroup_size(1)
+fn sequential_main(@builtin(workgroup_id) group: vec3<u32>) {
+  let y = i32(pass_info.top + group.y);
+  for (var index = pass_info.first; index < pass_info.first + pass_info.count; index++) {
+    let draw = index * DRAW_WORDS;
+    let found = span_at(draw, y);
+    if (found < 0) {
+      continue;
+    }
+    let state = draws[draw] * STATE_WORDS;
+    let cycle = (states[state + 1u] >> 20u) & 3u;
+    let row = row_of(draw, u32(found), y);
+    var carry: Carry;
+    for (var step = 0; step <= row.length; step++) {
+      carry = shade_pixel(row, cycle, step, carry);
     }
   }
 }
@@ -619,7 +670,7 @@ fn store_targets(load: u32, s: i32, t: i32, qword: Qword) -> Store {
   return result;
 }
 
-fn field(load: u32, shift: u32) -> i32 {
+fn load_field(load: u32, shift: u32) -> i32 {
   let word = select(loads[load + 10u], loads[load + 11u], shift >= 32u);
   return i32((word >> (shift & 31u)) & 0xFFFu);
 }
@@ -640,10 +691,10 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
     let image_address = loads[load + 3u];
     let s_low = i32(loads[load + 8u]);
     let t_low = i32(loads[load + 9u]);
-    let sl = field(load, 44u);
-    let tl = field(load, 32u);
-    let sh = field(load, 12u);
-    let th = field(load, 0u);
+    let sl = load_field(load, 44u);
+    let tl = load_field(load, 32u);
+    let sh = load_field(load, 12u);
+    let th = load_field(load, 0u);
     let tlut = kind == 2u;
     var bytes = 8u;
     var texels = 2;
@@ -732,4 +783,6 @@ fn load_main(@builtin(local_invocation_index) lane: u32) {
     }
   }
 }
+${TEXTURE_WGSL}
+${SHADE_WGSL}
 `;

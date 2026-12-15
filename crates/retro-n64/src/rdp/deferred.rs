@@ -2,6 +2,11 @@ use super::{
     Clip, Combine, Footprint, Image, Modes, Rdp, Rgba, Setup, Tile, framebuffer::Memory, tile,
     tmem::Load,
 };
+use super::{
+    ONE_CYCLE, TWO_CYCLE,
+    blender::MEMORY,
+    render::{B, M, P},
+};
 use crate::rdram::Cells;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +52,20 @@ impl DrawState {
 
     pub(crate) fn depth_image(&self) -> u32 {
         self.depth_image
+    }
+
+    pub(crate) fn sequential(&self) -> bool {
+        let [first, second] = self.combine.0;
+        match self.cycle_type() {
+            ONE_CYCLE => second.uses_combined(),
+            TWO_CYCLE => {
+                first.uses_combined()
+                    || [P, M, B]
+                        .iter()
+                        .any(|&input| self.modes.blender(0, input) == MEMORY)
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn writes(&self) -> [Option<std::ops::Range<usize>>; 2] {

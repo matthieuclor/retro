@@ -6,7 +6,7 @@ Object.assign(globalThis, globals);
 const { GpuRdp } = await import("./www/gpu/rdp.js");
 const { DRAW_WORDS, LOAD_WORDS, STATE_WORDS } = await import("./www/gpu/shader.js");
 
-const MAGIC = "N64GPU02";
+const MAGIC = "N64GPU03";
 
 class Reader {
   constructor(bytes) {
@@ -84,6 +84,7 @@ async function check(device, path) {
   let matching = 0;
   let failure = null;
   let gpuTime = 0;
+  let dispatches = 0;
   while (!reader.done) {
     const uploads = reader.runs();
     const batch = {
@@ -93,6 +94,7 @@ async function check(device, path) {
       passes: reader.words(),
       loads: reader.words(),
       segments: reader.words(),
+      bins: reader.words(),
     };
     const expectedRdram = reader.runs();
     const expectedHidden = reader.runs();
@@ -109,12 +111,14 @@ async function check(device, path) {
     device.pushErrorScope("validation");
     renderer.upload(uploads);
     renderer.run(batch);
+    await device.queue.onSubmittedWorkDone();
+    gpuTime += performance.now() - started;
+    dispatches += renderer.dispatches ?? 0;
     const error = await device.popErrorScope();
     if (error) {
       throw new Error(`${path}: batch ${batches}: ${error.message}`);
     }
     const result = await renderer.read();
-    gpuTime += performance.now() - started;
     const rdramAt = firstDifference(result.rdram, rdram);
     const hiddenAt = firstDifference(result.hidden, hidden);
     const tmemAt = firstDifference(result.tmem, expectedTmem);
@@ -130,7 +134,7 @@ async function check(device, path) {
       copies += ((batch.states[batch.draws[draw] * STATE_WORDS + 1] >>> 20) & 3) === 2 ? 1 : 0;
     }
   }
-  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime };
+  return { name: basename(path, ".gpu"), batches, draws, copies, loads, matching, failure, gpuTime, dispatches };
 }
 
 const paths = process.argv.slice(2);
@@ -147,7 +151,7 @@ for (const path of paths) {
   failed ||= result.matching !== result.batches;
   console.log(
     `${result.name.padEnd(20)} ${String(result.matching).padStart(3)}/${String(result.batches).padEnd(3)} ` +
-      `${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch` +
+      `${String(result.draws).padStart(6)} draws ${String(result.copies).padStart(6)} copies ${String(result.loads).padStart(6)} loads ${(result.gpuTime / result.batches).toFixed(1).padStart(7)} ms/batch ${(result.dispatches / result.batches).toFixed(0).padStart(5)} dispatches` +
       (result.failure ? `  ${result.failure}` : ""),
   );
 }

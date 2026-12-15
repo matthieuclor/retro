@@ -26,13 +26,15 @@ export class GpuRdp {
         entry({ type: "uniform", hasDynamicOffset: true }),
         entry({ type: "read-only-storage" }),
         entry({ type: "storage" }),
+        entry({ type: "read-only-storage" }),
       ].map((value, binding) => ({ binding, ...value })),
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     const module = device.createShaderModule({ code: RDP_SHADER });
     this.drawPipeline = device.createComputePipeline({ layout, compute: { module, entryPoint: "main" } });
     this.loadPipeline = device.createComputePipeline({ layout, compute: { module, entryPoint: "load_main" } });
-    this.inputs = { states: null, draws: null, spans: null, loads: null, records: null, tmem: null };
+    this.sequentialPipeline = device.createComputePipeline({ layout, compute: { module, entryPoint: "sequential_main" } });
+    this.inputs = { states: null, draws: null, spans: null, loads: null, bins: null, records: null, tmem: null };
     const readable = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
     this.staging = {
       rdram: this.#buffer(this.size, readable),
@@ -47,7 +49,7 @@ export class GpuRdp {
     }
   }
 
-  run({ states, draws, spans, passes, loads, segments }) {
+  run({ states, draws, spans, passes, loads, segments, bins }) {
     const steps = [];
     for (let index = 0; index < segments.length; index += SEGMENT_WORDS) {
       const [firstLoad, loadCount, firstPass, passCount] = segments.subarray(index, index + SEGMENT_WORDS);
@@ -62,6 +64,7 @@ export class GpuRdp {
         }
       }
     }
+    this.dispatches = steps.length;
     if (steps.length === 0) {
       return;
     }
@@ -73,6 +76,7 @@ export class GpuRdp {
       this.#input("draws", draws, STORAGE),
       this.#input("spans", spans, STORAGE),
       this.#input("loads", loads, STORAGE),
+      this.#input("bins", bins, STORAGE),
       this.#input("records", records, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       this.#reserve("tmem", slots * SLOT_BYTES, STORAGE | GPUBufferUsage.COPY_SRC),
     ].some(Boolean);
@@ -88,9 +92,14 @@ export class GpuRdp {
         compute.setPipeline(this.loadPipeline);
         compute.dispatchWorkgroups(1);
       } else {
-        const [, , left, top, right, bottom] = step.record;
-        compute.setPipeline(this.drawPipeline);
-        compute.dispatchWorkgroups(Math.ceil((right - left + 1) / TILE), Math.ceil((bottom - top + 1) / TILE));
+        const [, , left, top, right, bottom, mode] = step.record;
+        if (mode === 1) {
+          compute.setPipeline(this.sequentialPipeline);
+          compute.dispatchWorkgroups(1, bottom - top + 1);
+        } else {
+          compute.setPipeline(this.drawPipeline);
+          compute.dispatchWorkgroups(Math.ceil((right - left + 1) / TILE), Math.ceil((bottom - top + 1) / TILE));
+        }
       }
     });
     compute.end();
@@ -137,8 +146,8 @@ export class GpuRdp {
   }
 
   #group() {
-    const { states, draws, spans, loads, records, tmem } = this.inputs;
-    const buffers = [this.rdram, this.hidden, states, draws, spans, records, loads, tmem];
+    const { states, draws, spans, loads, bins, records, tmem } = this.inputs;
+    const buffers = [this.rdram, this.hidden, states, draws, spans, records, loads, tmem, bins];
     const entries = buffers.map((buffer, binding) => ({ binding, resource: { buffer } }));
     entries[5].resource.size = RECORD_SIZE;
     return this.device.createBindGroup({ layout: this.layout, entries });

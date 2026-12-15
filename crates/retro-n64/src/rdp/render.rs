@@ -1,7 +1,7 @@
 use super::{
     ALPHA_COMPARE, ALPHA_COVERAGE, ANTIALIAS, COLOR_ON_COVERAGE, COVERAGE_TIMES_ALPHA,
-    DEPTH_COMPARE, DEPTH_UPDATE, FILL, FORCE_BLEND, IMAGE_READ, KEY, ONE_CYCLE, PRIMITIVE_DEPTH,
-    RANDOM_ALPHA, Rdp, TWO_CYCLE,
+    DEPTH_COMPARE, DEPTH_UPDATE, FILL, FORCE_BLEND, IMAGE_READ, KEY, Latches, ONE_CYCLE,
+    PRIMITIVE_DEPTH, RANDOM_ALPHA, Rdp, TWO_CYCLE,
     blender::{self, Factors, MEMORY, Shift},
     combiner::{self, Rgba},
     coverage::{self, Coverage},
@@ -12,10 +12,10 @@ use super::{
 };
 use crate::rdram::Cells;
 
-const P: u32 = 0;
+pub(super) const P: u32 = 0;
 const A: u32 = 1;
-const M: u32 = 2;
-const B: u32 = 3;
+pub(super) const M: u32 = 2;
+pub(super) const B: u32 = 3;
 const NOISE: u32 = 7;
 const NO_DITHER: u32 = 3;
 
@@ -117,12 +117,22 @@ impl Rdp {
     pub(super) fn render(&mut self, primitive: &Primitive, rdram: &Cells) {
         let mut hidden = std::mem::take(&mut self.hidden);
         let mut memory = Memory::new(rdram, &mut hidden);
+        self.restart();
         match self.modes.cycle_type() {
             FILL => self.fill(primitive, &mut memory),
             ONE_CYCLE | TWO_CYCLE => self.shade(primitive, &mut memory),
             _ => self.copy(primitive, &mut memory),
         }
         self.hidden = hidden;
+    }
+
+    fn restart(&mut self) {
+        self.inputs.combined = [0; 4];
+        self.inputs.texel0 = [0; 4];
+        self.inputs.texel1 = [0; 4];
+        self.inputs.lod_fraction = 0;
+        self.inputs.noise = 0;
+        self.latches = Latches::default();
     }
 
     pub(super) fn pixel(&self, y: i32, x: i32) -> u32 {

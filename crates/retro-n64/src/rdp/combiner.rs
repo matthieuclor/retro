@@ -14,6 +14,10 @@ impl Stage {
         self.rgb[2] == 13 || self.alpha[2] == 0
     }
 
+    pub fn uses_combined(&self) -> bool {
+        self.rgb.contains(&0) || [0, 1, 3].iter().any(|&index| self.alpha[index] == 0)
+    }
+
     pub fn uses_texel1(&self) -> bool {
         self.rgb.contains(&2) || self.rgb[2] == 9 || self.alpha.contains(&2)
     }

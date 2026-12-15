@@ -4,7 +4,7 @@ use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
 
 const BLOCK: usize = 64;
 const MAGIC: &[u8; 8] = b"N64RDP04";
-const GPU_MAGIC: &[u8; 8] = b"N64GPU02";
+const GPU_MAGIC: &[u8; 8] = b"N64GPU03";
 const MEMORY: u8 = 1;
 const WORDS: u8 = 2;
 const FIELD: u8 = 3;
@@ -351,8 +351,7 @@ struct GpuCheck {
 
 impl GpuCheck {
     fn flush(&mut self) {
-        let mut batch = self.recorder.take_batch();
-        batch.retain_supported();
+        let batch = self.recorder.take_batch();
         if batch.is_empty() {
             return;
         }
@@ -371,6 +370,7 @@ impl GpuCheck {
             &encoded.passes,
             &encoded.loads,
             &encoded.segments,
+            &encoded.bins,
         ] {
             put_words(&mut self.bytes, words);
         }

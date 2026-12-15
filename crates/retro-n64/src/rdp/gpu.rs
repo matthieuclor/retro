@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::{
-    COPY, FILL, Footprint,
+    COPY, Footprint,
     deferred::{Batch, DrawState, Op, STATE_WORDS},
     edge::{self, ATTRIBUTES, Primitive},
     tile::{self, Tile},
@@ -10,7 +10,8 @@ use super::{
 
 pub const DRAW_WORDS: usize = 36;
 pub const SPAN_WORDS: usize = 24;
-pub const PASS_WORDS: usize = 6;
+pub const PASS_WORDS: usize = 8;
+pub const BIN_SIZE: u32 = 8;
 pub const LOAD_WORDS: usize = 12;
 pub const SEGMENT_WORDS: usize = 4;
 
@@ -22,10 +23,7 @@ pub struct GpuBatch {
     pub passes: Vec<u32>,
     pub loads: Vec<u32>,
     pub segments: Vec<u32>,
-}
-
-pub(crate) fn supported(state: &DrawState) -> bool {
-    matches!(state.cycle_type(), FILL | COPY)
+    pub bins: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -37,13 +35,17 @@ struct Encoder {
     written: Vec<Range<usize>>,
     draws: u32,
     loads: u32,
+    sequential: bool,
+    bounds: Vec<(u32, [u32; 4])>,
 }
 
 impl Encoder {
     fn close_pass(&mut self) {
-        self.gpu
-            .passes
-            .extend(self.pass.take().into_iter().flatten());
+        let bounds = std::mem::take(&mut self.bounds);
+        if let Some(mut pass) = self.pass.take() {
+            pass[7] = bin(&mut self.gpu.bins, &pass, &bounds);
+            self.gpu.passes.extend(pass);
+        }
     }
 
     fn close_segment(&mut self) {
@@ -94,17 +96,27 @@ impl Encoder {
 
     fn draw(&mut self, state: usize, draw_state: &DrawState, primitive: &Primitive) {
         let images = (draw_state.color_image(), draw_state.depth_image());
-        if self.target != Some(images) {
+        let sequential = draw_state.sequential();
+        if self.target != Some(images) || sequential || self.sequential {
             self.close_pass();
             self.target = Some(images);
         }
+        self.sequential = sequential;
         let copy = draw_state.cycle_type() == COPY;
         let bounds = encode_draw(&mut self.gpu, state, self.loads, copy, primitive);
-        let current = self
-            .pass
-            .get_or_insert([self.draws, 0, u32::MAX, u32::MAX, 0, 0]);
+        let current = self.pass.get_or_insert([
+            self.draws,
+            0,
+            u32::MAX,
+            u32::MAX,
+            0,
+            0,
+            u32::from(sequential),
+            0,
+        ]);
         current[1] += 1;
-        if let Some([left, top, right, bottom]) = bounds {
+        if let Some(area @ [left, top, right, bottom]) = bounds {
+            self.bounds.push((self.draws, area));
             current[2] = current[2].min(left);
             current[3] = current[3].min(top);
             current[4] = current[4].max(right);
@@ -117,14 +129,6 @@ impl Encoder {
 }
 
 impl Batch {
-    pub(crate) fn retain_supported(&mut self) {
-        let states = &self.states;
-        self.ops.retain(|op| match op {
-            Op::Draw { state, .. } => supported(&states[*state]),
-            Op::Load { .. } => true,
-        });
-    }
-
     pub(crate) fn encode(&self) -> GpuBatch {
         let mut encoder = Encoder::default();
         for state in &self.states {
@@ -152,6 +156,32 @@ impl Batch {
         encoder.close_segment();
         encoder.gpu
     }
+}
+
+fn bin(bins: &mut Vec<u32>, pass: &[u32; PASS_WORDS], bounds: &[(u32, [u32; 4])]) -> u32 {
+    let [left, top, right, bottom] = [pass[2], pass[3], pass[4], pass[5]];
+    if left > right || top > bottom {
+        return 0;
+    }
+    let columns = (right - left) / BIN_SIZE + 1;
+    let rows = (bottom - top) / BIN_SIZE + 1;
+    let mut lists = vec![Vec::new(); (columns * rows) as usize];
+    for &(draw, [first_x, first_y, last_x, last_y]) in bounds {
+        for row in (first_y - top) / BIN_SIZE..=(last_y - top) / BIN_SIZE {
+            for column in (first_x - left) / BIN_SIZE..=(last_x - left) / BIN_SIZE {
+                lists[(row * columns + column) as usize].push(draw);
+            }
+        }
+    }
+    let base = bins.len() as u32;
+    let mut offset = base + lists.len() as u32 + 1;
+    for list in &lists {
+        bins.push(offset);
+        offset += list.len() as u32;
+    }
+    bins.push(offset);
+    bins.extend(lists.into_iter().flatten());
+    base
 }
 
 fn encode_draw(

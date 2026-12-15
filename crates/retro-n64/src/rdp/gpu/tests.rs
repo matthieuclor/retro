@@ -36,20 +36,35 @@ fn load_from(address: u64) -> [u64; 3] {
 }
 
 #[test]
-fn keeps_fill_and_copy_draws_with_their_loads() {
-    let mut words = COMMANDS.to_vec();
-    words.push((0x36 << 56) | (12 << 44) | (4 << 32) | (4 << 12));
-    words.extend(load_from(0x100));
-    words.push((0x2F << 56) | (2 << 52));
-    words.extend(TEXTURE_RECTANGLE);
-    let mut batch = record(&words);
-    assert_eq!(batch.draws(), 5);
-    assert_eq!(batch.ops.len(), 6);
+fn isolates_draws_that_need_the_previous_pixel() {
+    let rectangle = (0x36 << 56) | (60 << 44) | (8 << 32) | (4 << 12);
+    let words = [
+        (0x2D << 56) | (160 << 12) | 160,
+        COMMANDS[2],
+        0x3C << 56,
+        0x2F << 56,
+        (0x36 << 56) | (400 << 44) | (8 << 32) | (300 << 12),
+        rectangle,
+        (0x3C << 56) | 0x00FF_FFFF_FFFF_FFFF,
+        rectangle,
+        (0x2F << 56) | (1 << 52) | (1 << 30),
+        rectangle,
+        (0x2F << 56) | (1 << 52),
+        rectangle,
+    ];
+    let batch = record(&words);
 
-    batch.retain_supported();
+    let gpu = batch.encode();
 
-    assert_eq!(batch.draws(), 4);
-    assert_eq!(batch.ops.len(), 5);
+    let modes: Vec<u32> = gpu.passes.chunks(PASS_WORDS).map(|pass| pass[6]).collect();
+    assert_eq!(modes, vec![1, 1, 0, 1, 0]);
+    assert_eq!(gpu.passes[7], 0);
+    let pass = &gpu.passes[2 * PASS_WORDS..3 * PASS_WORDS];
+    let base = pass[7] as usize;
+    let columns = ((pass[4] - pass[2]) / BIN_SIZE + 1) as usize;
+    assert!(columns > 1);
+    assert_eq!(gpu.bins[base + 1] - gpu.bins[base], 1);
+    assert_eq!(gpu.bins[gpu.bins[base] as usize], 2);
 }
 
 #[test]
@@ -62,8 +77,7 @@ fn hoists_loads_until_one_reads_a_drawn_image() {
     words.extend(TEXTURE_RECTANGLE);
     words.extend(load_from(0x100));
     words.extend(TEXTURE_RECTANGLE);
-    let mut batch = record(&words);
-    batch.retain_supported();
+    let batch = record(&words);
 
     let gpu = batch.encode();
 
@@ -85,7 +99,11 @@ fn encodes_draws_spans_and_passes() {
     assert_eq!(gpu.states.len(), batch.states.len() * STATE_WORDS);
     assert_eq!(gpu.draws.len(), 3 * DRAW_WORDS);
     assert_eq!(gpu.spans.len() % SPAN_WORDS, 0);
-    assert_eq!(gpu.passes, vec![0, 2, 1, 0, 3, 1, 2, 1, 1, 1, 2, 2]);
+    assert_eq!(
+        gpu.passes,
+        vec![0, 2, 1, 0, 3, 1, 0, 0, 2, 1, 1, 1, 2, 2, 0, 3]
+    );
+    assert_eq!(gpu.bins, vec![2, 3, 0, 5, 6, 2]);
     assert_eq!(gpu.segments, vec![0, 0, 0, 2]);
     assert!(gpu.loads.is_empty());
     let clipped = &gpu.draws[DRAW_WORDS..2 * DRAW_WORDS];
@@ -112,8 +130,7 @@ fn encodes_every_load_kind() {
     let mut words = load_from(0x3000).to_vec();
     words.push((0x33 << 56) | (12 << 12) | 12);
     words.push((0x30 << 56) | (12 << 12) | 12);
-    let mut batch = record(&words);
-    batch.retain_supported();
+    let batch = record(&words);
 
     let gpu = batch.encode();
 
