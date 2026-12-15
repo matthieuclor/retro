@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use super::{Bus, mi};
+use crate::rdp::Effects;
 
 const START: usize = 0;
 const END: usize = 1;
@@ -125,8 +126,15 @@ impl Bus {
                     .map_or(0, u64::from_be_bytes)
             };
             self.dp.current += 8;
-            if let Some(effects) = self.footprint.push(word) {
-                self.rdram.issue(&effects);
+            let footprint = self.footprint.push(word);
+            if let Some(recorder) = &mut self.recorder {
+                for range in footprint.iter().flat_map(Effects::ranges) {
+                    recorder.sync(self.rdram.whole(), range);
+                }
+                recorder.word(word);
+            }
+            if let Some(effects) = &footprint {
+                self.rdram.issue(effects);
                 for range in effects.writes.iter().flatten() {
                     self.touch(range.start, range.len());
                 }
@@ -139,6 +147,14 @@ impl Bus {
                 Some(rdp) => {
                     if rdp.push(word, self.rdram.cells()) {
                         self.rdram.complete();
+                        if let Some(recorder) = &mut self.recorder {
+                            for range in footprint
+                                .iter()
+                                .flat_map(|effects| effects.writes.iter().flatten())
+                            {
+                                recorder.written(self.rdram.whole(), range.clone());
+                            }
+                        }
                     }
                 }
                 None => self.rdram.queue(word),

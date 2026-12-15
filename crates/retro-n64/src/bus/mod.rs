@@ -16,6 +16,10 @@ const DEPTH: usize = 2;
 
 pub use map::Interface;
 
+pub(crate) fn frame_of(registers: [u32; 16], rdram: &Rdram) -> Option<Frame> {
+    Vi::with_registers(registers).frame(rdram)
+}
+
 use ai::Ai;
 use dp::Dp;
 use map::{Target, decode};
@@ -27,7 +31,11 @@ use sp::Sp;
 use vi::{Scan, Vi};
 
 use crate::{
-    Accessory, Controller, Frame, Rdp, Rom, Save, dmem::Dmem, rdp::Footprint, rdram::Rdram,
+    Accessory, Controller, Frame, Rdp, Rom, Save,
+    dmem::Dmem,
+    rdp::Footprint,
+    rdram::Rdram,
+    replay::{Capture, Recorder},
 };
 
 const RSP_MEMORY_SIZE: usize = 0x1000;
@@ -78,6 +86,7 @@ pub struct Bus {
     shown: Option<Frame>,
     code: Vec<u8>,
     dirty: Vec<u32>,
+    recorder: Option<Box<Recorder>>,
 }
 
 impl Bus {
@@ -107,6 +116,7 @@ impl Bus {
             shown: None,
             code: vec![0; ram.bytes() >> CODE_PAGE_SHIFT],
             dirty: Vec::new(),
+            recorder: None,
         }
     }
 
@@ -157,6 +167,29 @@ impl Bus {
 
     pub fn frame(&self) -> Option<Frame> {
         self.vi.frame(&self.rdram)
+    }
+
+    pub fn start_recording(&mut self) -> bool {
+        let Some(rdp) = &self.rdp else {
+            return false;
+        };
+        self.recorder = Some(Box::new(Recorder::new(
+            self.rdram.whole(),
+            rdp.hidden(),
+            rdp.state(),
+        )));
+        true
+    }
+
+    pub fn record_field(&mut self) {
+        if let Some(recorder) = &mut self.recorder {
+            let scan = self.vi.scan().map(|scan| scan.range());
+            recorder.field(self.rdram.whole(), self.vi.registers(), scan);
+        }
+    }
+
+    pub fn stop_recording(&mut self) -> Option<Capture> {
+        self.recorder.take().map(|recorder| recorder.finish())
     }
 
     pub fn capture_frame(&mut self) {

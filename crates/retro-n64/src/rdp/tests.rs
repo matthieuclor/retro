@@ -395,3 +395,56 @@ fn passes_texels_through_without_level_of_detail() {
     assert_eq!(textured(0, one), [0xF801; 8]);
     assert_eq!(textured(TWO_CYCLE << 52, two), [0xF801; 8]);
 }
+
+#[test]
+fn saves_and_restores_its_state() {
+    let rdram = Cells::new(0x1000);
+    let mut rdp = Rdp::default();
+    let words = [
+        scissor(0, 0, 8, 8),
+        cycle(ONE_CYCLE),
+        (0x3D << 56) | (2 << 51) | (3 << 32) | 0x100,
+        (0x35 << 56) | (2 << 51) | (1 << 41) | (3 << 24),
+        (0x34 << 56) | (3 << 24) | (12 << 12) | 12,
+        (0x3A << 56) | 0x1122_3344,
+        0x0800_0000_0000_0000,
+    ];
+    for word in words {
+        rdp.push(word, &rdram);
+    }
+    rdp.latches.seed = 0x1234_5678;
+    rdp.latches.memory.coverage = 5;
+    rdp.latches.past_slope = -3;
+    let state = rdp.state();
+
+    let restored = Rdp::restore(vec![1, 2], &state, &rdram);
+
+    assert_eq!(
+        state.words,
+        [
+            words[0],
+            words[1],
+            words[5],
+            words[2],
+            words[3],
+            (0x32 << 56) | (3 << 24) | (12 << 12) | 12,
+            words[6],
+        ]
+    );
+    assert_eq!(restored.state(), state);
+    assert_eq!(restored.hidden(), [1, 2]);
+    assert_eq!(restored.latches, rdp.latches);
+    assert_eq!(restored.tmem, rdp.tmem);
+}
+
+#[test]
+fn ignores_incomplete_latches() {
+    let state = State {
+        latches: vec![1],
+        ..State::default()
+    };
+
+    let restored = Rdp::restore(Vec::new(), &state, &Cells::new(16));
+
+    assert_eq!(restored.latches, Latches::default());
+}

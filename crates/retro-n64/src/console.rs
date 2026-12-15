@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use crate::{
-    Accessory, Bus, Controller, ControllerPak, Cpu, Frame, RamSize, Recompiler, Rom, Rsp, Save,
-    recompiler::Progress,
+    Accessory, Bus, Capture, Controller, ControllerPak, Cpu, Frame, RamSize, Recompiler, Rom, Rsp,
+    Save, recompiler::Progress,
 };
 
 const CYCLES_PER_INSTRUCTION: u64 = 1;
@@ -300,6 +300,15 @@ impl Console {
 
     pub fn run_frame_with(&mut self, recompiler: Option<&mut Recompiler>) {
         self.advance(u64::MAX, recompiler);
+        self.bus.record_field();
+    }
+
+    pub fn start_recording(&mut self) -> bool {
+        self.bus.start_recording()
+    }
+
+    pub fn stop_recording(&mut self) -> Option<Capture> {
+        self.bus.stop_recording()
     }
 
     pub fn run(&mut self, cycles: u64) {
@@ -338,6 +347,17 @@ pub(crate) mod tests {
         console.cpu = Cpu::boot(0x8000_0400);
         console.cpu.warm(0x8000_0400, program.len());
         console
+    }
+
+    #[test]
+    fn records_the_rdp_until_stopped() {
+        let mut console = console(&[]);
+
+        assert!(console.start_recording());
+        let capture = console.stop_recording().unwrap();
+
+        assert_eq!(capture.rdram.len(), RamSize::Base.bytes());
+        assert_eq!(console.stop_recording(), None);
     }
 
     #[test]

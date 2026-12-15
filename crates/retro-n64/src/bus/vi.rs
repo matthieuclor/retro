@@ -86,6 +86,17 @@ impl Default for Vi {
 }
 
 impl Vi {
+    pub(crate) fn with_registers(registers: [u32; 16]) -> Self {
+        Self {
+            registers,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn registers(&self) -> [u32; 16] {
+        self.registers
+    }
+
     pub fn clock(&self) -> u64 {
         self.clock
     }

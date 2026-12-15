@@ -1,0 +1,290 @@
+use std::{fmt, ops::Range};
+
+use crate::{Frame, Rdp, bus, rdp::State, rdram::Rdram};
+
+const BLOCK: usize = 64;
+const MAGIC: &[u8; 8] = b"N64RDP03";
+const MEMORY: u8 = 1;
+const WORDS: u8 = 2;
+const FIELD: u8 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Memory(Vec<(u32, Vec<u8>)>),
+    Words(Vec<u64>),
+    Field([u32; 16]),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capture {
+    pub rdram: Vec<u8>,
+    pub hidden: Vec<u8>,
+    pub state: Vec<u64>,
+    pub tmem: Vec<u8>,
+    pub latches: Vec<u32>,
+    pub events: Vec<Event>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureError {
+    Magic,
+    Truncated,
+    Event(u8),
+    Range(u32),
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Magic => write!(formatter, "not an RDP capture"),
+            Self::Truncated => write!(formatter, "truncated RDP capture"),
+            Self::Event(tag) => write!(formatter, "unknown capture event {tag}"),
+            Self::Range(start) => write!(formatter, "memory at {start:#x} outside RDRAM"),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], CaptureError> {
+        if self.bytes.len() < count {
+            return Err(CaptureError::Truncated);
+        }
+        let (taken, rest) = self.bytes.split_at(count);
+        self.bytes = rest;
+        Ok(taken)
+    }
+
+    fn u32(&mut self) -> Result<u32, CaptureError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    fn u64(&mut self) -> Result<u64, CaptureError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+
+    fn block(&mut self) -> Result<&'a [u8], CaptureError> {
+        let length = self.u32()? as usize;
+        self.take(length)
+    }
+}
+
+fn put_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_block(bytes: &mut Vec<u8>, block: &[u8]) {
+    put_u32(bytes, block.len() as u32);
+    bytes.extend_from_slice(block);
+}
+
+impl Capture {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        put_block(&mut bytes, &self.rdram);
+        put_block(&mut bytes, &self.hidden);
+        put_u32(&mut bytes, self.state.len() as u32);
+        self.state
+            .iter()
+            .for_each(|word| bytes.extend_from_slice(&word.to_le_bytes()));
+        put_block(&mut bytes, &self.tmem);
+        put_u32(&mut bytes, self.latches.len() as u32);
+        self.latches
+            .iter()
+            .for_each(|latch| put_u32(&mut bytes, *latch));
+        for event in &self.events {
+            match event {
+                Event::Memory(runs) => {
+                    bytes.push(MEMORY);
+                    put_u32(&mut bytes, runs.len() as u32);
+                    for (start, data) in runs {
+                        put_u32(&mut bytes, *start);
+                        put_block(&mut bytes, data);
+                    }
+                }
+                Event::Words(words) => {
+                    bytes.push(WORDS);
+                    put_u32(&mut bytes, words.len() as u32);
+                    words
+                        .iter()
+                        .for_each(|word| bytes.extend_from_slice(&word.to_le_bytes()));
+                }
+                Event::Field(registers) => {
+                    bytes.push(FIELD);
+                    registers
+                        .iter()
+                        .for_each(|register| put_u32(&mut bytes, *register));
+                }
+            }
+        }
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, CaptureError> {
+        let mut reader = Reader { bytes };
+        if reader.take(MAGIC.len()).ok() != Some(MAGIC) {
+            return Err(CaptureError::Magic);
+        }
+        let rdram = reader.block()?.to_vec();
+        let hidden = reader.block()?.to_vec();
+        let count = reader.u32()?;
+        let state = (0..count).map(|_| reader.u64()).collect::<Result<_, _>>()?;
+        let tmem = reader.block()?.to_vec();
+        let count = reader.u32()?;
+        let latches = (0..count).map(|_| reader.u32()).collect::<Result<_, _>>()?;
+        let mut events = Vec::new();
+        while let Some((&tag, _)) = reader.bytes.split_first() {
+            reader.take(1)?;
+            events.push(match tag {
+                MEMORY => {
+                    let count = reader.u32()?;
+                    let mut runs = Vec::new();
+                    for _ in 0..count {
+                        let start = reader.u32()?;
+                        let data = reader.block()?;
+                        if start as usize + data.len() > rdram.len() {
+                            return Err(CaptureError::Range(start));
+                        }
+                        runs.push((start, data.to_vec()));
+                    }
+                    Event::Memory(runs)
+                }
+                WORDS => {
+                    let count = reader.u32()?;
+                    Event::Words((0..count).map(|_| reader.u64()).collect::<Result<_, _>>()?)
+                }
+                FIELD => {
+                    let mut registers = [0; 16];
+                    for register in &mut registers {
+                        *register = reader.u32()?;
+                    }
+                    Event::Field(registers)
+                }
+                tag => return Err(CaptureError::Event(tag)),
+            });
+        }
+        Ok(Self {
+            rdram,
+            hidden,
+            state,
+            tmem,
+            latches,
+            events,
+        })
+    }
+
+    pub fn fields(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::Field(_)))
+            .count()
+    }
+
+    pub fn replay(&self, mut field: impl FnMut(Option<Frame>)) -> Vec<u8> {
+        let mut rdram = Rdram::new(self.rdram.len());
+        rdram.whole_mut().copy_from_slice(&self.rdram);
+        let state = State {
+            words: self.state.clone(),
+            tmem: self.tmem.clone(),
+            latches: self.latches.clone(),
+        };
+        let mut rdp = Rdp::restore(self.hidden.clone(), &state, rdram.cells());
+        for event in &self.events {
+            match event {
+                Event::Memory(runs) => {
+                    let memory = rdram.whole_mut();
+                    for (start, data) in runs {
+                        let start = *start as usize;
+                        memory[start..start + data.len()].copy_from_slice(data);
+                    }
+                }
+                Event::Words(words) => {
+                    for &word in words {
+                        rdp.push(word, rdram.cells());
+                    }
+                }
+                Event::Field(registers) => field(bus::frame_of(*registers, &rdram)),
+            }
+        }
+        rdram.whole().to_vec()
+    }
+}
+
+pub(crate) struct Recorder {
+    shadow: Vec<u8>,
+    capture: Capture,
+}
+
+impl Recorder {
+    pub(crate) fn new(rdram: &[u8], hidden: &[u8], state: State) -> Self {
+        Self {
+            shadow: rdram.to_vec(),
+            capture: Capture {
+                rdram: rdram.to_vec(),
+                hidden: hidden.to_vec(),
+                state: state.words,
+                tmem: state.tmem,
+                latches: state.latches,
+                events: Vec::new(),
+            },
+        }
+    }
+
+    pub(crate) fn sync(&mut self, rdram: &[u8], range: Range<usize>) {
+        let end = range
+            .end
+            .min(rdram.len())
+            .next_multiple_of(BLOCK)
+            .min(rdram.len());
+        let start = (range.start / BLOCK * BLOCK).min(end);
+        let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+        for offset in (start..end).step_by(BLOCK) {
+            let block = offset..(offset + BLOCK).min(end);
+            if rdram[block.clone()] == self.shadow[block.clone()] {
+                continue;
+            }
+            self.shadow[block.clone()].copy_from_slice(&rdram[block.clone()]);
+            match runs.last_mut() {
+                Some((first, data)) if *first as usize + data.len() == offset => {
+                    data.extend_from_slice(&rdram[block]);
+                }
+                _ => runs.push((offset as u32, rdram[block].to_vec())),
+            }
+        }
+        if !runs.is_empty() {
+            self.capture.events.push(Event::Memory(runs));
+        }
+    }
+
+    pub(crate) fn written(&mut self, rdram: &[u8], range: Range<usize>) {
+        let end = range.end.min(rdram.len());
+        let start = range.start.min(end);
+        self.shadow[start..end].copy_from_slice(&rdram[start..end]);
+    }
+
+    pub(crate) fn word(&mut self, word: u64) {
+        match self.capture.events.last_mut() {
+            Some(Event::Words(words)) => words.push(word),
+            _ => self.capture.events.push(Event::Words(vec![word])),
+        }
+    }
+
+    pub(crate) fn field(&mut self, rdram: &[u8], registers: [u32; 16], scan: Option<Range<usize>>) {
+        if let Some(scan) = scan {
+            self.sync(rdram, scan);
+        }
+        self.capture.events.push(Event::Field(registers));
+    }
+
+    pub(crate) fn finish(self) -> Capture {
+        self.capture
+    }
+}
+
+#[cfg(test)]
+mod tests;

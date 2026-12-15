@@ -201,6 +201,12 @@ cargo run --release -p retro-n64 --example bench -- game.z64 900 150
 bin/web && node crates/retro-web/bench.mjs game.z64 900 150
 ```
 
+To check a renderer against the software RDP, record an RDP capture: it skips some fields, then stores the RDP state, the memory the RDP reads and writes, its commands and the video registers of each field. The example replays the file and reports how many fields match the live frames. Captures come from ROMs, so keep them outside the repository:
+
+```bash
+cargo run --release -p retro-n64 --example capture -- game.z64 1500 60 ~/captures/game.rdp
+```
+
 To play in the browser, start [foreman](https://github.com/ddollar/foreman) and open <http://localhost:8000/>. It rebuilds the WebAssembly module with [watchexec](https://github.com/watchexec/watchexec) whenever a Rust file changes, optimizes it with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) and serves the page with `bin/serve`, which sends the cross-origin isolation headers that shared memory needs:
 
 ```bash

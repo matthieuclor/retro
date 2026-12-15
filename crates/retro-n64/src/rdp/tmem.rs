@@ -100,6 +100,19 @@ pub fn color_index(tile: &Tile, short: u32, nibble: u32) -> u32 {
 }
 
 impl Tmem {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        self.words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect()
+    }
+
+    pub(crate) fn restore(&mut self, bytes: &[u8]) {
+        for (word, pair) in self.words.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *word = u16::from_le_bytes(*pair);
+        }
+    }
+
     fn word(&self, index: u32) -> u32 {
         u32::from(self.words[index as usize & (WORDS - 1)])
     }

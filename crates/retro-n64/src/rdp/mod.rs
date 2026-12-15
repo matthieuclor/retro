@@ -41,6 +41,12 @@ const PRIMITIVE_DEPTH: u32 = 2;
 const RANDOM_ALPHA: u32 = 1;
 const ALPHA_COMPARE: u32 = 0;
 const MAX_WORDS: usize = 22;
+const LATCH_WORDS: usize = 19;
+const STATE_COMMANDS: [u64; 15] = [
+    0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+];
+const SET_TILE: u64 = 0x35;
+const SET_TILE_SIZE: u64 = 0x32;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Modes(u64);
@@ -75,6 +81,57 @@ struct Latches {
     past_slope: i32,
 }
 
+impl Latches {
+    fn words(&self) -> [u32; LATCH_WORDS] {
+        let values = [
+            self.pixel[0],
+            self.pixel[1],
+            self.pixel[2],
+            self.pixel[3],
+            self.blended[0],
+            self.blended[1],
+            self.blended[2],
+            self.memory.color[0],
+            self.memory.color[1],
+            self.memory.color[2],
+            self.memory.alpha,
+            self.memory.coverage as i32,
+            self.shade_alpha,
+            self.seed as i32,
+            self.shift.first,
+            self.shift.second,
+            self.past_shift.first,
+            self.past_shift.second,
+            self.past_slope,
+        ];
+        values.map(|value| value as u32)
+    }
+
+    fn from_words(words: [u32; LATCH_WORDS]) -> Self {
+        let value = |index: usize| words[index] as i32;
+        Self {
+            pixel: [value(0), value(1), value(2), value(3)],
+            blended: [value(4), value(5), value(6)],
+            memory: Read {
+                color: [value(7), value(8), value(9)],
+                alpha: value(10),
+                coverage: words[11],
+            },
+            shade_alpha: value(12),
+            seed: words[13],
+            shift: Shift {
+                first: value(14),
+                second: value(15),
+            },
+            past_shift: Shift {
+                first: value(16),
+                second: value(17),
+            },
+            past_slope: value(18),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rdp {
     pending: [u64; MAX_WORDS],
@@ -99,6 +156,15 @@ pub struct Rdp {
     tmem: Tmem,
     convert: [i32; 4],
     min_level: i32,
+    last: Vec<u64>,
+    tile_words: [[u64; 2]; 8],
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct State {
+    pub words: Vec<u64>,
+    pub tmem: Vec<u8>,
+    pub latches: Vec<u32>,
 }
 
 fn length(command: u64) -> usize {
@@ -123,6 +189,44 @@ fn unpack(word: u64) -> Rgba {
 }
 
 impl Rdp {
+    pub(crate) fn with_hidden(hidden: Vec<u8>) -> Self {
+        Self {
+            hidden,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hidden(&self) -> &[u8] {
+        &self.hidden
+    }
+
+    pub(crate) fn state(&self) -> State {
+        let registers = STATE_COMMANDS
+            .iter()
+            .map(|&command| self.last.get(command as usize).copied().unwrap_or(0))
+            .chain(self.tile_words.iter().flatten().copied())
+            .filter(|&word| word != 0);
+        State {
+            words: registers
+                .chain(self.pending[..self.count].iter().copied())
+                .collect(),
+            tmem: self.tmem.bytes(),
+            latches: self.latches.words().to_vec(),
+        }
+    }
+
+    pub(crate) fn restore(hidden: Vec<u8>, state: &State, rdram: &Cells) -> Self {
+        let mut rdp = Self::with_hidden(hidden);
+        for &word in &state.words {
+            rdp.push(word, rdram);
+        }
+        rdp.tmem.restore(&state.tmem);
+        if let Ok(words) = state.latches.as_slice().try_into() {
+            rdp.latches = Latches::from_words(words);
+        }
+        rdp
+    }
+
     pub fn push(&mut self, word: u64, rdram: &Cells) -> bool {
         self.pending[self.count] = word;
         self.count += 1;
@@ -130,6 +234,7 @@ impl Rdp {
         if self.count < length(command) {
             return false;
         }
+        self.remember(command, word);
         let pending = self.pending;
         let words = &pending[..std::mem::take(&mut self.count)];
         let field = |shift: u32, mask: u64| ((word >> shift) & mask) as i32;
@@ -201,6 +306,22 @@ impl Rdp {
             _ => {}
         }
         true
+    }
+
+    fn remember(&mut self, command: u64, word: u64) {
+        match command {
+            SET_TILE => self.tile_words[((word >> 24) & 7) as usize][0] = word,
+            0x30 | SET_TILE_SIZE | 0x33 | 0x34 => {
+                let size = (word & !(0x3F << 56)) | (SET_TILE_SIZE << 56);
+                self.tile_words[((word >> 24) & 7) as usize][1] = size;
+            }
+            _ => {
+                if self.last.is_empty() {
+                    self.last.resize(64, 0);
+                }
+                self.last[command as usize] = word;
+            }
+        }
     }
 
     fn draw(&mut self, setup: &Setup, rdram: &Cells) {

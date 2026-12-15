@@ -25,6 +25,15 @@ pub struct Effects {
     pub clocks: u64,
 }
 
+impl Effects {
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.reads
+            .iter()
+            .chain(self.writes.iter().flatten())
+            .cloned()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Footprint {
     header: u64,

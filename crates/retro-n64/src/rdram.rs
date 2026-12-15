@@ -238,13 +238,11 @@ impl Rdram {
         unsafe { self.shared.cells.bytes_mut(range) }
     }
 
-    #[cfg(test)]
     pub(crate) fn whole_mut(&mut self) -> &mut [u8] {
         self.wait(self.issued);
         unsafe { self.shared.cells.bytes_mut(0..self.len()) }.unwrap_or_default()
     }
 
-    #[cfg(test)]
     pub(crate) fn whole(&self) -> &[u8] {
         self.wait(self.issued);
         unsafe { self.shared.cells.bytes(0..self.len()) }.unwrap_or_default()
