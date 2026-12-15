@@ -12,7 +12,7 @@ on:
 permissions:
   contents: write
 env:
-  BINARYEN_VERSION: "134"
+  BINARYEN_VERSION: "134.a"
   TAG: ${{ inputs.tag || github.ref_name }}
 jobs:
   web:
